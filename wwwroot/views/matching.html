@@ -1,0 +1,132 @@
+<!-- ======================= Capacitor Compensation Advisor ======================= -->
+    <section class="panel resonance-finder matching-panel" id="capacitorMatchingPanel" data-view="matching">
+        <div class="resonance-finder-head"><div><span class="resonance-finder-eyebrow">CAPACITOR MATCHING</span><h3>Compensation advisor</h3>
+          <p>Identify the transducer using the differential CT current while varying C1. C2 stays fixed at 1.33 nF and L1 is nominally 2 mH. The two opposed CT primaries must have equal effective turns. Results estimate electrical matching at the fitted motional frequency; mechanical performance still needs validation.</p></div><span class="resonance-finder-tag">No board changes</span></div>
+        <div class="resonance-finder-steps">
+          <div class="resonance-finder-step"><span class="resonance-step-number">1</span><span><strong>Document the setup</strong><small>Enter effective series L/R and the actual capacitor. Keep drive and loading conditions fixed.</small></span></div>
+          <div class="resonance-finder-step"><span class="resonance-step-number">2</span><span><strong>Measure A, B, C, then A</strong><small>Use one shared phase-sweep grid. Save each completed sweep before changing the capacitor. The A repeat checks drift.</small></span></div>
+          <div class="resonance-finder-step"><span class="resonance-step-number">3</span><span><strong>Predict and verify</strong><small>Fit the model, install the proposed value, then save a new trial to verify the prediction.</small></span></div>
+        </div>
+        <div class="matching-groups">
+          <div class="matching-group">
+            <div class="matching-group-head">
+              <h4>1 · Current sweep trial</h4>
+              <span>Update before starting or saving each capacitor sweep</span>
+            </div>
+            <div class="config-grid matching-inputs">
+              <div class="field">
+                <label for="matchCapNf">Installed C1 only <span class="unit">(nF)</span></label>
+                <input id="matchCapNf" type="number" min="0" max="1000000" step="any" placeholder="Measured C1; 0 means none" />
+                <small class="matching-field-hint">Enter the actual C1 for this run. Do not include fixed C2 or transducer C0.</small>
+              </div>
+              <div class="field">
+                <label for="matchCondition">Drive / vial / liquid / temperature condition</label>
+                <input id="matchCondition" type="text" maxlength="240" placeholder="e.g. 24V, vial #3, water 25 °C" />
+                <small class="matching-field-hint">Keep drive level, vial, liquid, and temperature identical across A, B, C, A.</small>
+              </div>
+            </div>
+          </div>
+
+          <div class="matching-group">
+            <div class="matching-group-head">
+              <h4>2 · Series path &amp; measurement uncertainty</h4>
+              <span>Fixed setup parameters for this test fixture</span>
+            </div>
+            <div class="config-grid matching-inputs">
+              <div class="field">
+                <label for="matchC2">Fixed C2 in CT second primary <span class="unit">(nF)</span></label>
+                <input id="matchC2" type="number" min="0" step="any" value="1.33" />
+                <small class="matching-field-hint">Actual installed C2; stays the same for all trials.</small>
+              </div>
+              <div class="field">
+                <label for="matchL">Effective series inductance <span class="unit">(mH)</span></label>
+                <input id="matchL" type="number" min="0.001" step="any" value="2" />
+                <small class="matching-field-hint">Effective series L including transformer and wiring over this band.</small>
+              </div>
+              <div class="field">
+                <label for="matchR">Effective series loss resistance <span class="unit">(Ω)</span></label>
+                <input id="matchR" type="number" min="0" step="any" placeholder="Measured / calibrated" />
+                <small class="matching-field-hint">Measured or calibrated effective series loss resistance.</small>
+              </div>
+              <div class="field">
+                <label for="matchTolerance">Series L sensitivity test <span class="unit">(±%)</span></label>
+                <input id="matchTolerance" type="number" min="0.1" max="25" step="0.1" value="5" />
+                <small class="matching-field-hint">Sweeps ±% variation on series L to compute capacitor sensitivity span.</small>
+              </div>
+              <div class="field">
+                <label for="matchNoise">Estimated current measurement variation <span class="unit">(%)</span></label>
+                <input id="matchNoise" type="number" min="0.01" max="10" step="0.01" value="0.5" />
+                <small class="matching-field-hint">Expected repeat-to-repeat current measurement noise floor.</small>
+              </div>
+            </div>
+          </div>
+
+          <div class="matching-group">
+            <div class="matching-group-head">
+              <h4>3 · Target &amp; capacitor search range</h4>
+              <span>Constraints for selecting the recommended external capacitor</span>
+            </div>
+            <div class="config-grid matching-inputs">
+              <div class="field">
+                <label for="matchCapMin">C1 search minimum <span class="unit">(nF)</span></label>
+                <input id="matchCapMin" type="number" min="0" step="any" value="0" />
+                <small class="matching-field-hint">Lower bound for candidate external capacitance.</small>
+              </div>
+              <div class="field">
+                <label for="matchCapMax">C1 search maximum <span class="unit">(nF)</span></label>
+                <input id="matchCapMax" type="number" min="0" step="any" value="100" />
+                <small class="matching-field-hint">Upper bound for candidate external capacitance.</small>
+              </div>
+              <div class="field field-wide">
+                <label for="matchTargetR">Desired real input resistance <span class="unit">(Ω, optional)</span></label>
+                <input id="matchTargetR" type="number" min="0.01" step="any" placeholder="Selects a branch if two solutions exist" />
+                <small class="matching-field-hint">Optional: leave blank unless two matching branches exist and you want to target a specific Re(Z_in).</small>
+              </div>
+            </div>
+          </div>
+        </div>
+        <label class="matching-check"><input id="matchCalibrated" type="checkbox" /> Effective series L/R includes transformer and wiring effects and has been calibrated over this band.</label>
+        <p class="resonance-finder-note">Nominal values allow a preview. Recommendations require the calibration declaration, three distinct C1 values, a separate repeated-C1 trial and passing model checks. The source must be repeatable and approximately linear. Earlier advisor sessions used a different CT model; re-import their CSV only after confirming the actual C1 of each run. No automatic sweeps or controller writes are made here.</p>
+        <div class="matching-sweep-bar">
+          <div class="matching-sweep-info">
+            <span class="matching-sweep-label">ACTIVE PHASE SWEEP</span>
+            <span id="matchSweepSummary" class="mono">—</span>
+          </div>
+          <div class="bode-controls">
+            <button id="matchStartSweepBtn" type="button" class="btn btn-primary" disabled>▶ Start Phase Sweep</button>
+            <button id="matchStopSweepBtn" type="button" class="btn btn-danger" hidden>⏹ Stop Sweep</button>
+          </div>
+        </div>
+        <div class="cal-progress-wrapper" id="matchProgressWrapper" hidden>
+          <div class="cal-progress-header">
+            <span id="matchProgressText">Step 0 of 0 (0%)</span>
+            <span id="matchLiveStats" class="mono">Freq: — | Phase: — | Samples: —</span>
+          </div>
+          <div class="cal-progress-bar">
+            <div class="cal-progress-fill" id="matchProgressFill" style="width: 0%;"></div>
+          </div>
+        </div>
+        <div class="bode-controls matching-toolbar"><button id="matchSave" type="button" class="btn btn-save">Save completed phase sweep</button><button id="matchAnalyze" type="button" class="btn btn-success">Analyze capacitor trials</button><button id="matchVerifyGrid" type="button" class="btn btn-ghost" disabled>Prepare short verification grid</button><button id="matchVerify" type="button" class="btn btn-ghost" disabled>Verify newest independent trial</button></div>
+        <details class="matching-details"><summary>Shared measurement grid and data files</summary>
+          <div class="config-grid matching-inputs matching-grid-inputs">
+            <div class="field"><label for="matchGridStart">Grid start <span class="unit">(Hz)</span></label><input id="matchGridStart" type="number" min="1000" max="100000" value="32000" /><small class="matching-field-hint">Shared sweep start frequency.</small></div>
+            <div class="field"><label for="matchGridStop">Grid stop <span class="unit">(Hz)</span></label><input id="matchGridStop" type="number" min="1000" max="100000" value="35000" /><small class="matching-field-hint">Shared sweep stop frequency.</small></div>
+            <div class="field field-wide"><label for="matchGridCount">Grid points per trial</label><input id="matchGridCount" type="number" min="9" max="201" value="41" /><small class="matching-field-hint">Uniform sample points per sweep (9–201); covers resonance shoulders.</small></div>
+          </div>
+          <div class="bode-controls"><button id="matchGrid" type="button" class="btn btn-ghost">Copy grid to phase sweep controls</button><button id="matchExport" type="button" class="btn btn-ghost">Export session JSON</button><label class="btn btn-ghost" for="matchImport">Import session JSON</label><input id="matchImport" type="file" accept=".json,application/json" hidden /><button id="matchReport" type="button" class="btn btn-ghost" disabled>Export analysis CSV</button><button id="matchClear" type="button" class="btn btn-ghost">Clear capacitor session</button></div>
+          <p class="resonance-finder-note">The grid button only fills frequency controls. Start each measurement with Start Phase Sweep. Choose pulse/gap and drive level suitable for the vial; copying a grid does not change excitation level or timing. Frequency shoulders must be covered and the conductance peak sufficiently sampled. For a legacy CSV, confirm its actual C1 in the field above and tick the import confirmation; legacy embedded capacitor metadata is ignored.</p>
+          <label class="matching-check"><input id="matchCsvConfirmed" type="checkbox" /> Imported CSV uses Goertzel PWM-minus-current phase and the same acquisition calibration, pulse/gap and drive settings as this session.</label>
+          <div class="bode-controls"><label class="btn btn-ghost" for="matchCsv">Import one phase CSV using installed capacitor / condition above</label><input id="matchCsv" type="file" accept=".csv,text/csv" hidden /></div>
+        </details>
+        <p id="matchStatus" class="matching-status" role="status">Enter the setup, then save a completed phase sweep for each capacitor. Sessions persist separately from sweep history.</p>
+        <div class="chart-box bode-chart-box">
+          <div class="chart-title">
+            <span>Matching sweep · current &amp; phase preview</span>
+            <span class="bode-click-hint">Updates live when running Start Phase Sweep</span>
+          </div>
+          <div id="matchingSweepChart" class="echart-canvas bode-chart-canvas"></div>
+        </div>
+        <div class="cal-table-container"><table class="cal-table"><thead><tr><th>Trial</th><th>C1 (nF)</th><th>Points</th><th>Saved</th><th>Condition</th><th></th></tr></thead><tbody id="matchRuns"></tbody></table></div>
+        <div id="matchResults" hidden><div id="matchMetrics" class="matching-metrics"></div><ul id="matchReasons" class="matching-reasons"></ul><p id="matchVerification" class="resonance-finder-note"></p><div id="matchingChart" class="echart-canvas matching-chart"></div><p class="resonance-finder-note">Series-L sensitivity is a model sensitivity range, not a statistical confidence interval. Phase estimates describe the effective series path plus parallel load. They are not direct terminal-voltage measurements. Software checks: affine error &lt;2%, BVD residual ≤8%, repeated-capacitor change ≤2% current and ≤1° phase. All raw trial points remain in the session export.</p></div>
+        <details class="matching-details"><summary>Independent verification history</summary><div class="cal-table-container"><table class="cal-table"><thead><tr><th>Time</th><th>Capacitor (nF)</th><th>Model frequency (Hz)</th><th>Prediction error (%)</th><th>Estimated input phase (°)</th><th>Result</th></tr></thead><tbody id="matchVerificationHistory"></tbody></table></div></details>
+    </section>

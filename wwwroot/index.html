@@ -6,7 +6,7 @@
   <title>DPLL Ultrasonic Frequency Tracking — DAQ</title>
   <!-- Font Inter (offline, dari assets) -->
   <link rel="stylesheet" href="assets/fonts/inter2/inter2.css" />
-  <link rel="stylesheet" href="css/site.css" />
+  <link rel="stylesheet" href="css/site.css?v=20261119-16" />
 </head>
 <body>
   <header class="topbar">
@@ -38,563 +38,88 @@
     </div>
   </header>
 
-  <main class="layout">
-    <!-- ======================= Live status ======================= -->
-    <section class="panel status-panel">
-      <div class="panel-head">
-        <h2>Live Status</h2>
-        <div class="lock-indicator" id="lockIndicator">
-          <span class="lock-ring"></span>
-          <span id="lockStateText">NO SIGNAL</span>
-        </div>
-      </div>
-      <div class="status-grid">
-        <div class="gauge">
-          <div class="gauge-label">Reference Frequency</div>
-          <div class="gauge-value mono" id="freqValue">—</div>
-          <div class="gauge-unit" id="freqUnit">Hz</div>
-        </div>
-        <div class="gauge">
-          <div class="gauge-label">Phase Error</div>
-          <div class="gauge-value mono" id="phaseValue">—</div>
-          <div class="gauge-unit" id="phaseUnit">ns</div>
-        </div>
-        <div class="gauge">
-          <div class="gauge-label">Transducer Current</div>
-          <div class="gauge-value mono" id="currentValue">—</div>
-          <div class="gauge-unit" id="currentUnit">mA pk</div>
-        </div>
-        <div class="gauge">
-          <div class="gauge-label">DAC Voltage</div>
-          <div class="gauge-value mono" id="dacValue">—</div>
-          <div class="gauge-unit" id="dacUnit">V</div>
-        </div>
-        <div class="gauge">
-          <div class="gauge-label">Loop Period</div>
-          <div class="gauge-value mono" id="loopValue">—</div>
-          <div class="gauge-unit" id="loopUnit">ms</div>
-        </div>
-      </div>
-      <div class="status-foot">
-        <span class="stale-flag" id="staleFlag" hidden>⚠ phase stale (ZCD absent — holding last valid value)</span>
-        <span class="manual-flag" id="manualFlag" hidden>⏸ manual mode — loop disengaged</span>
-      </div>
-    </section>
-
-    <!-- ======================= Charts ======================= -->
-    <section class="panel charts-panel">
-      <div class="panel-head">
-        <h2>Trends</h2>
-        <div class="chart-controls">
-          <span class="chip" id="sampleRateChip">0 Hz</span>
-          <button id="pauseBtn" class="btn btn-ghost">Pause</button>
-          <button id="clearBtn" class="btn btn-ghost">Clear</button>
-          <span class="log-chip" id="logChip" hidden></span>
-          <button id="startLogBtn" class="btn btn-success" disabled>Start logging</button>
-          <button id="stopLogBtn" class="btn btn-danger" hidden>Stop logging</button>
-        </div>
-      </div>
-      <div class="charts-grid">
-        <div class="chart-box">
-          <div class="chart-title">Frequency <span class="chart-unit">(Hz)</span></div>
-          <div id="freqChart" class="echart-canvas"></div>
-        </div>
-        <div class="chart-box">
-          <div class="chart-title">Phase Error <span class="chart-unit">(ns)</span></div>
-          <div id="phaseChart" class="echart-canvas"></div>
-        </div>
-        <div class="chart-box">
-          <div class="chart-title">DAC Voltage <span class="chart-unit">(V)</span></div>
-          <div id="dacChart" class="echart-canvas"></div>
-        </div>
-      </div>
-    </section>
-
-    <!-- ======================= Control & config ======================= -->
-    <section class="panel control-panel">
-      <div class="panel-head">
-        <h2>Controller</h2>
-        <button id="refreshCfgBtn" class="btn btn-ghost" title="Re-read configuration from firmware">↻ Read config</button>
+  <div class="app-shell" id="appShell">
+    <aside class="sidebar" id="appSidebar" aria-label="Tool navigation">
+      <div class="sidebar-top">
+        <span class="sidebar-heading">Tools</span>
+        <button id="sidebarToggleBtn" type="button" class="sidebar-toggle" aria-expanded="true" title="Collapse sidebar">⇄</button>
       </div>
 
-      <div class="config-grid">
-        <div class="field field-wide">
-          <label>Firmware version / build</label>
-          <output id="firmwareVersion" class="mono">Unknown — waiting for GET_VERSION</output>
-          <small id="configReadbackStatus" class="hint">Waiting for a complete readback.</small>
+      <nav class="sidebar-nav">
+        <div class="sidebar-group">
+          <div class="sidebar-group-label">Monitoring</div>
+          <button type="button" class="sidebar-link active" data-view-target="monitor" aria-current="page">
+            <span class="sidebar-icon" aria-hidden="true">📊</span>
+            <span class="sidebar-text">
+              <strong>Monitor &amp; Control</strong>
+              <small>Status, trends, DPLL, log</small>
+            </span>
+          </button>
         </div>
-        <div class="field field-wide" id="sourceField">
-          <label for="generatorSourceInput">DPLL Generator Source</label>
-          <div style="display: flex; gap: 8px; align-items: center;">
-            <select id="generatorSourceInput" style="flex: 1;">
-              <option value="0">DAC (CD4046 External VCO)</option>
-              <option value="1">DDS (AD9833 - Retired, fallback to PWM)</option>
-              <option value="2" selected>PWM Dither (STM32 TIM1 PA8)</option>
-            </select>
-            <button type="button" id="sourceHardwareWarningBtn" class="btn btn-ghost" title="Inspect hardware connection requirements for this source" style="white-space: nowrap; font-size: 12px; padding: 6px 10px;">⚠️ Hardware Info</button>
-          </div>
-          <small id="sourceChangeHint" class="hint">Gain values belong to the active generator source.</small>
-        </div>
-        <div class="field field-wide">
-          <label for="phaseSourceInput">Phase Measurement Source</label>
-          <select id="phaseSourceInput" disabled>
-            <option value="">Unknown / unsupported</option>
-            <option value="0">ZCD Input Capture (PA0 REF / PA1 ZCD)</option>
-            <option value="1">Goertzel Dual ADC (PC4 current / PA7 drive ref)</option>
-          </select>
-          <small class="hint">Choose, then press Apply (RAM). Use Save to EEPROM only if firmware persists it.</small>
-        </div>
-        <div class="field field-wide">
-          <label for="trackingDirectionInput">Tracking direction</label>
-          <select id="trackingDirectionInput" disabled>
-            <option value="">Unknown / unsupported</option>
-            <option value="0">Normal — positive correction</option>
-            <option value="1">Inverted — negative correction</option>
-          </select>
-          <small class="hint">Choose from measured Δphase/Δoutput: positive slope → Normal; negative slope → Inverted. Verify the wired board near the working frequency; topology alone does not determine the sign.</small>
-          <small id="trackingDirectionStatus" class="hint">Active direction: unknown</small>
-        </div>
-        <div class="field">
-          <label for="referenceCaptureEdgeInput">REF capture edge</label>
-          <select id="referenceCaptureEdgeInput" disabled>
-            <option value="">Unknown / unsupported</option>
-            <option value="0">Rising</option>
-            <option value="1">Falling</option>
-            <option value="2" disabled>Both (readback only)</option>
-          </select>
-        </div>
-        <div class="field">
-          <label for="zcdCaptureEdgeInput">ZCD capture edge</label>
-          <select id="zcdCaptureEdgeInput" disabled>
-            <option value="">Unknown / unsupported</option>
-            <option value="0">Rising</option>
-            <option value="1">Falling</option>
-            <option value="2" disabled>Both (readback only)</option>
-          </select>
-        </div>
-        <div class="field field-wide" id="ddsMcoClockField">
-          <label for="ddsMcoClockInput">DDS MCO Clock (PA8 MCLK · Resolution &amp; Stability)</label>
-          <select id="ddsMcoClockInput">
-            <option value="0">HSE 8 MHz (/1) — Res: 0.0298 Hz (Crystal, Low Jitter 125ns) [Default]</option>
-            <option value="1">HSE 4 MHz (/2) — Res: 0.0149 Hz (Crystal, 2x Finer Resolution)</option>
-            <option value="2">HSE 2 MHz (/4) — Res: 0.0075 Hz (Crystal, High Resolution)</option>
-            <option value="3">HSE 1.6 MHz (/5) — Res: 0.0060 Hz (Crystal, Ultra-Fine Resolution)</option>
-            <option value="4">HSI 16 MHz (/1) — Res: 0.0596 Hz (Internal RC, Fast Edge 62.5ns)</option>
-            <option value="5">HSI 8 MHz (/2) — Res: 0.0298 Hz (Internal RC Fallback)</option>
-            <option value="6">HSI 4 MHz (/4) — Res: 0.0149 Hz (Internal RC Fallback)</option>
-          </select>
-          <small id="ddsMcoClockHint" style="font-size: 11px; color: var(--accent); margin-top: 2px;">Resolution: ±0.029802 Hz · Crystal 8.0 MHz</small>
-        </div>
-        <div class="field" id="ddsCenterField">
-          <label for="ddsCenterInput">DDS Center <span class="unit">(Hz)</span></label>
-          <input id="ddsCenterInput" type="number" step="0.1" min="1000" max="500000" placeholder="28000" />
-        </div>
-        <div class="field" id="ddsMinField">
-          <label for="ddsMinInput">Freq Min <span class="unit">(Hz)</span></label>
-          <input id="ddsMinInput" type="number" step="1" min="1000" max="500000" placeholder="20000" />
-        </div>
-        <div class="field" id="ddsMaxField">
-          <label for="ddsMaxInput">Freq Max <span class="unit">(Hz)</span></label>
-          <input id="ddsMaxInput" type="number" step="1" min="1000" max="500000" placeholder="40000" />
-        </div>
-        <div class="field">
-          <label for="kpInput">Kp <span class="unit" id="kpUnit">(V/ns)</span></label>
-          <input id="kpInput" type="number" step="0.0000001" min="0" placeholder="—" />
-        </div>
-        <div class="field">
-          <label for="kiInput">Ki <span class="unit" id="kiUnit">(V/(ns·s))</span></label>
-          <input id="kiInput" type="number" step="0.0000001" min="0" placeholder="—" />
-        </div>
-        <div class="field">
-          <label for="kdInput">Kd <span class="unit" id="kdUnit">(V·s/ns)</span></label>
-          <input id="kdInput" type="number" step="0.0000001" min="0" placeholder="—" />
-        </div>
-        <div class="field">
-          <label for="centerInput">Center <span class="unit">(V)</span></label>
-          <input id="centerInput" type="number" step="0.01" min="0" max="3.3" placeholder="—" />
-        </div>
-        <div class="field">
-          <label for="targetInput">Target <span class="unit">(ns)</span></label>
-          <input id="targetInput" type="number" step="1" placeholder="—" />
-        </div>
-        <div class="field">
-          <label for="slewInput">Slew <span id="slewUnit" class="unit">(V/s)</span></label>
-          <input id="slewInput" type="number" step="0.1" min="0.1" placeholder="—" />
-        </div>
-        <div class="field">
-          <label for="loopInput">Loop <span class="unit">(ms)</span></label>
-          <input id="loopInput" type="number" step="1" min="1" max="1000" placeholder="—" />
-        </div>
-        <div class="field">
-          <label for="thrInput">Lock threshold <span class="unit">(ns)</span></label>
-          <input id="thrInput" type="number" step="any" min="1.401298464324817e-45" placeholder="—" />
-        </div>
-        <div class="field">
-          <label for="holdInput">Lock hold cycles</label>
-          <input id="holdInput" type="number" step="1" min="1" placeholder="—" />
-        </div>
-        <div class="field">
-          <label for="timeoutInput">Lock timeout <span class="unit">(ms)</span></label>
-          <input id="timeoutInput" type="number" step="1" min="0" placeholder="—" />
-        </div>
-        <div class="field">
-          <label for="streamInput">Stream period <span class="unit">(ms)</span></label>
-          <input id="streamInput" type="number" step="1" min="1" max="65535" placeholder="—" />
-        </div>
-        <div class="field">
-          <label for="lossInput">Signal-loss behavior</label>
-          <select id="lossInput">
-            <option value="0">Freeze</option>
-            <option value="1">Center</option>
-            <option value="2">Zero</option>
-          </select>
-        </div>
-        <div class="field">
-          <label for="burdenResistanceInput">CT R<sub>burden</sub> <span class="unit">(Ω)</span></label>
-          <input id="burdenResistanceInput" type="number" step="0.1" min="0.1" max="1000000" placeholder="50.0" disabled />
-        </div>
-        <div class="field">
-          <label for="burdenCapacitanceInput">CT C<sub>burden</sub> <span class="unit">(nF)</span></label>
-          <input id="burdenCapacitanceInput" type="number" step="0.1" min="0" max="1000000" placeholder="6.8" disabled />
-        </div>
-        <div class="field">
-          <label for="ctInductanceInput">CT L<sub>sec</sub> <span class="unit">(mH)</span></label>
-          <input id="ctInductanceInput" type="number" step="0.1" min="0.001" max="100000" placeholder="24.0" disabled />
-        </div>
-        <div class="field">
-          <label for="ctTurnsInput">CT Turns <span class="unit">(1:N)</span></label>
-          <input id="ctTurnsInput" type="number" step="1" min="0.1" max="100000" placeholder="100" disabled />
-        </div>
-        <div class="field">
-          <label for="frontEndAttenInput">PC4 Divider Atten</label>
-          <input id="frontEndAttenInput" type="number" step="0.0001" min="0.001" max="1" placeholder="0.3333" disabled />
-        </div>
-        <div class="field">
-          <label for="goertzelPhaseOffsetInput">Goertzel Phase Offset <span class="unit">(°)</span></label>
-          <input id="goertzelPhaseOffsetInput" type="number" step="0.5" min="-360" max="360" placeholder="180.0" disabled title="Fixed phase offset in degrees (e.g. 180 if CT polarity is inverted)" />
-        </div>
-        <div class="field">
-          <label for="burdenCompEnabledInput">Burden Reactive Comp</label>
-          <select id="burdenCompEnabledInput" disabled title="Optional reactive CT burden phase/current compensation (C_burden || L_sec). Disabled by default.">
-            <option value="0">Disabled (Default)</option>
-            <option value="1">Enabled (R||C||L)</option>
-          </select>
-        </div>
-      </div>
 
-      <div class="control-actions">
-        <button id="applyCfgBtn" class="btn btn-primary" disabled title="Send configuration to running controller in RAM (does not save to EEPROM)">Apply (RAM)</button>
-        <button id="saveCfgBtn" class="btn btn-save" disabled title="Save current active configuration to 24LC16B EEPROM">Save to EEPROM</button>
-        <button id="loadCfgBtn" class="btn btn-ghost" disabled title="Reload configuration from 24LC16B EEPROM">Load from EEPROM</button>
-        <button id="resetEepromBtn" class="btn btn-reset-eeprom" disabled title="Erase EEPROM configuration and revert controller to factory defaults">Reset EEPROM</button>
-        <button id="resetLoopBtn" class="btn btn-warn">Reset loop</button>
-        <button id="runLoopBtn" class="btn btn-success">Run loop</button>
-        <button id="shutdownBtn" class="btn btn-danger">Shutdown</button>
-      </div>
+        <div class="sidebar-group">
+          <div class="sidebar-group-label">Measurement Tools</div>
+          <button type="button" class="sidebar-link" data-view-target="sonication">
+            <span class="sidebar-icon" aria-hidden="true">⚡</span>
+            <span class="sidebar-text">
+              <strong>Pulse Sonication</strong>
+              <small>PA5 HW timer burst</small>
+            </span>
+          </button>
+          <button type="button" class="sidebar-link" data-view-target="scope">
+            <span class="sidebar-icon" aria-hidden="true">〰️</span>
+            <span class="sidebar-text">
+              <strong>ADC Waveform</strong>
+              <small>PC4 CT &amp; PA7 snapshot</small>
+            </span>
+          </button>
+          <button type="button" class="sidebar-link" data-view-target="bode">
+            <span class="sidebar-icon" aria-hidden="true">📈</span>
+            <span class="sidebar-text">
+              <strong>Phase Sweep</strong>
+              <small>Bode plot · full range</small>
+            </span>
+          </button>
+          <button type="button" class="sidebar-link" data-view-target="finder">
+            <span class="sidebar-icon" aria-hidden="true">🔍</span>
+            <span class="sidebar-text">
+              <strong>Response Finder</strong>
+              <small>Initial + fine resonance</small>
+            </span>
+          </button>
+          <button type="button" class="sidebar-link" data-view-target="matching">
+            <span class="sidebar-icon" aria-hidden="true">🧩</span>
+            <span class="sidebar-text">
+              <strong>Compensation Advisor</strong>
+              <small>Capacitor matching</small>
+            </span>
+          </button>
+          <button type="button" class="sidebar-link" data-view-target="calibration">
+            <span class="sidebar-icon" aria-hidden="true">🎯</span>
+            <span class="sidebar-text">
+              <strong>Freq Calibration</strong>
+              <small>DDS / VCO sweep</small>
+            </span>
+          </button>
+        </div>
 
-      <div class="manual-tabs">
-        <button type="button" id="tabManualDac" class="manual-tab active">Manual DAC (Voltage)</button>
-        <button type="button" id="tabManualDds" class="manual-tab">Manual DDS (Frequency)</button>
-      </div>
+        <div class="sidebar-group sidebar-group-bottom">
+          <div class="sidebar-group-label">Layout</div>
+          <button type="button" class="sidebar-link" data-view-target="all">
+            <span class="sidebar-icon" aria-hidden="true">📑</span>
+            <span class="sidebar-text">
+              <strong>All Tools (Scroll)</strong>
+              <small>Show every panel</small>
+            </span>
+          </button>
+        </div>
+      </nav>
+    </aside>
 
-      <div class="manual-box" id="manualDacBox">
-        <div class="manual-head">
-          <span>Manual DAC Voltage Control</span>
-          <span class="manual-value mono" id="manualDacValue">0.00 V</span>
-        </div>
-        <div class="manual-slider-row">
-          <input id="manualDacSlider" type="range" min="0" max="3.3" step="0.01" value="0" disabled />
-          <input id="manualDacInput" type="number" min="0" max="3.3" step="0.01" value="0.00" class="manual-num-input" disabled />
-        </div>
-        <div class="manual-foot">
-          <button id="manualSetBtn" class="btn btn-warn" disabled>Set manual voltage</button>
-          <span class="hint">Setting a manual voltage disengages the loop.</span>
-        </div>
-      </div>
-
-      <div class="manual-box" id="manualDdsBox" hidden>
-        <div class="manual-head">
-          <span>Manual DDS Frequency Control</span>
-          <span class="manual-value mono" id="manualDdsValue">28000.00 Hz</span>
-        </div>
-        <div class="manual-slider-row">
-          <input id="manualDdsSlider" type="range" min="20000" max="40000" step="1" value="28000" disabled />
-          <input id="manualDdsInput" type="number" min="1000" max="500000" step="0.1" value="28000" class="manual-num-input" disabled />
-        </div>
-        <div class="manual-foot">
-          <button id="manualDdsSetBtn" class="btn btn-warn" disabled>Set manual frequency</button>
-          <span class="hint">Setting a manual frequency disengages the loop.</span>
-        </div>
-      </div>
-    </section>
-
-    <!-- ======================= Log ======================= -->
-    <section class="panel log-panel">
-      <div class="panel-head">
-        <h2>Event Log</h2>
-        <button id="clearLogBtn" class="btn btn-ghost">Clear</button>
-      </div>
-      <div id="log" class="log" aria-live="polite"></div>
-    </section>
-
-    <!-- ======================= Pulse Sonication Controller ======================= -->
-    <section class="panel sonic-panel" id="sonicationPanel">
-      <div class="panel-head">
-        <h2>Pulse Sonication Controller <span class="chip chip-dim" style="font-size: 11px; margin-left: 8px;">PA5 HW Timer</span></h2>
-        <div class="sonic-status-badge">
-          <span class="chip" id="sonicStatusChip">IDLE</span>
-        </div>
-      </div>
-      <p class="sonic-help">
-        Hardware-timed pulse sonication gating on pin <strong>PA5</strong> synchronized with PA8 PWM square wave output.
-        Configure the ON duration (active sonication), Rest time (cooldown pause), and repetition cycles.
-      </p>
-
-      <div class="config-grid sonic-grid">
-        <div class="field">
-          <label for="sonicOnTimeInput">ON Duration <span class="unit">(ms)</span></label>
-          <input id="sonicOnTimeInput" type="number" min="1" max="3600000" step="10" value="100" />
-        </div>
-        <div class="field">
-          <label for="sonicRestTimeInput">Rest Duration <span class="unit">(ms)</span></label>
-          <input id="sonicRestTimeInput" type="number" min="0" max="3600000" step="10" value="200" />
-        </div>
-        <div class="field">
-          <label for="sonicCyclesInput">Cycles <span class="unit">(0 = Continuous)</span></label>
-          <input id="sonicCyclesInput" type="number" min="0" max="1000000" step="1" value="10" />
-        </div>
-        <div class="field">
-          <label>Calculated Duty / Period</label>
-          <div class="sonic-calc-display mono" id="sonicCalcDisplay">33.3% duty (300 ms)</div>
-        </div>
-      </div>
-
-      <div class="sonic-controls">
-        <button id="startSonicBtn" class="btn btn-primary">▶ Start Sonication</button>
-        <button id="stopSonicBtn" class="btn btn-danger" disabled>⏹ Stop / Abort</button>
-      </div>
-
-      <div class="sonic-progress-wrapper" id="sonicProgressWrapper">
-        <div class="sonic-progress-header">
-          <span id="sonicProgressCycleText">Cycle: 0 / 0</span>
-          <span id="sonicProgressTimeText" class="mono">Phase Remaining: 0 ms | Elapsed: 0.0 s</span>
-        </div>
-        <div class="sonic-progress-bar">
-          <div class="sonic-progress-fill" id="sonicProgressFill" style="width: 0%;"></div>
-        </div>
-      </div>
-    </section>
-
-    <!-- ======================= ADC Waveform Oscilloscope ======================= -->
-    <section class="panel scope-panel" id="scopePanel">
-      <div class="panel-head">
-        <h2>ADC Waveform Snapshot <span class="chip chip-dim" style="font-size: 11px; margin-left: 8px;">PC4 CT Out &amp; PA7 Drive Ref</span></h2>
-        <div class="scope-controls">
-          <button id="scopeCaptureBtn" type="button" class="btn btn-primary">⚡ Capture Waveform</button>
-          <label class="scope-auto-label">
-            <input id="scopeContinuousCheck" type="checkbox" /> Live (2 Hz)
-          </label>
-          <button id="scopeDownloadImgBtn" type="button" class="btn btn-ghost" disabled title="Download high-resolution PNG image of the waveform snapshot">🖼️ Save PNG</button>
-          <button id="scopeDownloadCsvBtn" type="button" class="btn btn-success" disabled title="Download raw ADC counts and voltage samples as CSV">💾 Download CSV</button>
-        </div>
-      </div>
-      <p class="scope-help">
-        Synchronous 750 kSPS dual-channel ADC snapshot. Displays the transducer current waveform captured at <strong>PC4</strong> (CT burden) centered at VREF (1.65 V) alongside the drive reference from <strong>PA7</strong>.
-      </p>
-
-      <div class="scope-metrics-bar">
-        <span class="chip">PC4 Peak: <strong id="scopeVpkText" class="mono" style="margin-left: 4px;">—</strong></span>
-        <span class="chip">PC4 Offset (Vmid): <strong id="scopeVmidText" class="mono" style="margin-left: 4px;">—</strong></span>
-        <span class="chip">CT Burden Vpk: <strong id="scopeVburdenText" class="mono" style="margin-left: 4px;">—</strong></span>
-        <span class="chip">Drive Freq: <strong id="scopeFreqText" class="mono" style="margin-left: 4px;">—</strong></span>
-        <span class="chip">Sample Rate: <strong class="mono" style="margin-left: 4px;">750 kSPS (1.33 µs/pt)</strong></span>
-        <span class="chip scope-clip-badge" id="scopeClipBadge" style="display: none;">⚠️ CLIPPING DETECTED</span>
-      </div>
-
-      <div class="chart-box scope-chart-box">
-        <div id="scopeChart" class="echart-canvas"></div>
-      </div>
-    </section>
-
-    <!-- ======================= Phase Response & Bode Plot ======================= -->
-    <section class="panel bode-panel" id="bodePanel">
-      <div class="panel-head">
-        <h2>Phase Response &amp; Bode Plot <span class="chip chip-dim" style="font-size: 11px; margin-left: 8px;">Pulse-Gated REF vs ZCD</span></h2>
-        <div class="bode-status-badge">
-          <span class="chip" id="bodeStatusChip">Idle</span>
-        </div>
-      </div>
-      <p class="bode-help">
-        Firmware-driven frequency response sweep: at each frequency step, STM32 outputs the target frequency on <strong>PA8</strong>, triggers a short sonication pulse on <strong>PA5</strong>, waits for acoustic ring-up to settle, captures the steady-state <strong>REF vs ZCD phase difference</strong> before the pulse ends, then pauses for cooldown before stepping to the next frequency.
-      </p>
-
-      <div class="config-grid bode-grid">
-        <div class="field">
-          <label for="bodeStartFreqInput">Start Frequency <span class="unit">(Hz)</span></label>
-          <input id="bodeStartFreqInput" type="number" min="1000" max="500000" step="10" value="27000" />
-        </div>
-        <div class="field">
-          <label for="bodeStopFreqInput">Stop Frequency <span class="unit">(Hz)</span></label>
-          <input id="bodeStopFreqInput" type="number" min="1000" max="500000" step="10" value="30000" />
-        </div>
-        <div class="field">
-          <label for="bodeStepFreqInput">Step Size <span class="unit">(Hz)</span></label>
-          <input id="bodeStepFreqInput" type="number" min="1" max="50000" step="5" value="50" />
-        </div>
-        <div class="field">
-          <label for="bodePulseOnInput">Pulse ON Duration <span class="unit">(ms)</span></label>
-          <input id="bodePulseOnInput" type="number" min="15" max="10000" step="5" value="60" title="Duration of active PA5 sonication pulse at each frequency step" />
-        </div>
-        <div class="field">
-          <label for="bodeRestGapInput">Step Rest / Gap <span class="unit">(ms)</span></label>
-          <input id="bodeRestGapInput" type="number" min="10" max="30000" step="10" value="150" title="Cooldown pause between frequency steps (PA5 OFF)" />
-        </div>
-        <div class="field">
-          <label>Estimated Sweep</label>
-          <div class="sonic-calc-display mono" id="bodeCalcDisplay">61 steps · ~13.1 s</div>
-        </div>
-      </div>
-
-      <div class="bode-controls">
-        <button id="startBodeBtn" class="btn btn-primary" disabled>▶ Start Phase Sweep</button>
-        <button id="stopBodeBtn" class="btn btn-danger" hidden>⏹ Stop Sweep</button>
-        <div class="bode-unit-toggle" role="group" aria-label="Bode Y-Axis Unit">
-          <button id="bodeUnitDegBtn" type="button" class="manual-tab active">Degrees (°)</button>
-          <button id="bodeUnitNsBtn" type="button" class="manual-tab">Nanoseconds (ns)</button>
-        </div>
-        <button id="copyBodeImgBtn" class="btn btn-ghost" disabled title="Copy plot snapshot to clipboard (paste directly into Word/Docs)">📋 Copy Plot</button>
-        <button id="downloadBodeImgBtn" class="btn btn-ghost" disabled title="Download high-resolution PNG image of the Bode plot">🖼️ Save PNG</button>
-        <button id="downloadBodeCsvBtn" class="btn btn-success" disabled>💾 Download CSV</button>
-        <button id="clearBodeBtn" class="btn btn-ghost" disabled>Clear</button>
-      </div>
-
-      <div class="cal-progress-wrapper" id="bodeProgressWrapper" hidden>
-        <div class="cal-progress-header">
-          <span id="bodeProgressText">Step 0 of 0 (0%)</span>
-          <span id="bodeLiveStats" class="mono">Freq: — | Phase: — | Samples: —</span>
-        </div>
-        <div class="cal-progress-bar">
-          <div class="cal-progress-fill" id="bodeProgressFill" style="width: 0%;"></div>
-        </div>
-      </div>
-
-      <div class="bode-summary-bar" id="bodeSummaryBar" hidden>
-        <div class="bode-summary-items">
-          <span class="bode-summary-item">0° Resonance Crossing: <strong id="bodeZeroCrossText" class="mono">—</strong></span>
-          <span class="bode-summary-item">Target Phase Crossing: <strong id="bodeTargetCrossText" class="mono">—</strong></span>
-        </div>
-        <button id="bodeApplyCenterBtn" type="button" class="btn btn-ghost" style="padding: 4px 10px; font-size: 12px;" hidden>Use Target Crossing as Center Freq</button>
-      </div>
-
-      <div class="bode-selected-bar" id="bodeSelectedPointBar" hidden>
-        <div class="bode-selected-info">
-          <span class="bode-selected-badge">SELECTED POINT</span>
-          <span id="bodeSelectedPointText" class="mono">—</span>
-        </div>
-        <div class="bode-selected-actions">
-          <button id="bodeUseTargetPhaseBtn" type="button" class="btn btn-ghost" style="padding: 5px 10px; font-size: 12px;" title="Copy this point's Phase (ns) into the Target Phase input">Use as Target Phase</button>
-          <button id="bodeUseCenterFreqBtn" type="button" class="btn btn-ghost" style="padding: 5px 10px; font-size: 12px;" title="Copy this point's Frequency (Hz) into the Center Frequency input">Use as Center Freq</button>
-          <button id="bodeApplyPointRamBtn" type="button" class="btn btn-primary" style="padding: 5px 12px; font-size: 12px;" title="Set both Target Phase and Center Frequency to this point and immediately Apply to controller RAM">Apply Target Phase &amp; Center Freq (RAM)</button>
-        </div>
-      </div>
-
-      <div class="chart-box bode-chart-box">
-        <div class="chart-title">
-          <span>Bode Phase Plot — REF vs ZCD Phase Response <span class="chart-unit" id="bodeChartUnitLabel">(° vs Hz)</span></span>
-          <span class="bode-click-hint">💡 Click any point on the plot or table to select as Target Phase / Center Freq</span>
-        </div>
-        <div id="bodeChart" class="echart-canvas bode-chart-canvas"></div>
-      </div>
-
-      <div class="cal-table-container">
-        <table class="cal-table" id="bodeTable">
-          <thead>
-            <tr>
-              <th>#</th>
-              <th>Target Freq (Hz)</th>
-              <th>Measured Freq (Hz)</th>
-              <th>Phase (°)</th>
-              <th>Phase (ns)</th>
-              <th>Current (mA)</th>
-              <th>Samples</th>
-              <th>Status</th>
-            </tr>
-          </thead>
-          <tbody id="bodeTableBody">
-            <tr class="cal-empty-row"><td colspan="8">No phase response data yet. Configure parameters and click "Start Phase Sweep".</td></tr>
-          </tbody>
-        </table>
-      </div>
-    </section>
-
-    <!-- ======================= Frequency Calibration & Sweep ======================= -->
-    <section class="panel cal-panel" id="calibrationPanel">
-      <div class="panel-head">
-        <h2>Frequency Calibration &amp; Sweep</h2>
-        <div class="cal-status-badge">
-          <span class="chip" id="calStatusChip">Idle</span>
-        </div>
-      </div>
-      <p class="cal-help">
-        Perform automated frequency sweeping across a specified range. At each step, the generator is commanded, allowed to settle, and the measured system frequency is captured to compute deviation and error. Results can be downloaded as a CSV file.
-      </p>
-
-      <div class="config-grid cal-grid">
-        <div class="field">
-          <label for="calStartFreqInput">Start Frequency <span class="unit">(Hz)</span></label>
-          <input id="calStartFreqInput" type="number" min="1000" max="500000" step="1" value="20000" />
-        </div>
-        <div class="field">
-          <label for="calStopFreqInput">Stop Frequency <span class="unit">(Hz)</span></label>
-          <input id="calStopFreqInput" type="number" min="1000" max="500000" step="1" value="40000" />
-        </div>
-        <div class="field">
-          <label for="calStepFreqInput">Step Size <span class="unit">(Hz)</span></label>
-          <input id="calStepFreqInput" type="number" min="1" max="50000" step="1" value="500" />
-        </div>
-        <div class="field">
-          <label for="calSettleTimeInput">Settle Time <span class="unit">(ms)</span></label>
-          <input id="calSettleTimeInput" type="number" min="50" max="10000" step="10" value="200" title="Stabilization wait time after setting frequency before measurement" />
-        </div>
-      </div>
-
-      <div class="cal-controls">
-        <button id="startCalBtn" class="btn btn-primary" disabled>▶ Start Calibration</button>
-        <button id="stopCalBtn" class="btn btn-danger" hidden>⏹ Stop Calibration</button>
-        <button id="downloadCalCsvBtn" class="btn btn-success" disabled>💾 Download CSV</button>
-        <button id="clearCalBtn" class="btn btn-ghost" disabled>Clear Results</button>
-      </div>
-
-      <div class="cal-progress-wrapper" id="calProgressWrapper" hidden>
-        <div class="cal-progress-header">
-          <span id="calProgressText">Step 0 of 0 (0%)</span>
-          <span id="calLiveStats" class="mono">Target: — | Measured: — | Dev: —</span>
-        </div>
-        <div class="cal-progress-bar">
-          <div class="cal-progress-fill" id="calProgressFill" style="width: 0%;"></div>
-        </div>
-      </div>
-
-      <div class="cal-table-container">
-        <table class="cal-table" id="calTable">
-          <thead>
-            <tr>
-              <th>#</th>
-              <th>Target Freq (Hz)</th>
-              <th>Measured Freq (Hz)</th>
-              <th>Deviation (Hz)</th>
-              <th>Error (%)</th>
-              <th>Settle (ms)</th>
-              <th>Status</th>
-            </tr>
-          </thead>
-          <tbody id="calTableBody">
-            <tr class="cal-empty-row"><td colspan="7">No calibration data yet. Click "Start Calibration" to run sweep.</td></tr>
-          </tbody>
-        </table>
-      </div>
-    </section>
+    <main class="layout" id="appLayout">
+      <!-- Views loaded dynamically from wwwroot/views/*.html -->
   </main>
+  </div>
 
   <footer class="footer">
     <span>DPLL Ultrasonic Frequency Tracking DAQ</span>
@@ -620,11 +145,49 @@
     </div>
   </div>
 
-  <!-- ECharts (offline, dari assets) -->
-  <script src="assets/libs/echart/echarts.min.js"></script>
-  <!-- SignalR JS client (local bundle, see README for update instructions) -->
-  <script src="js/signalr.js"></script>
-  <script src="js/configuration.js"></script>
-  <script src="js/app.js"></script>
+  <script>
+    (async function bootstrapDaqViews() {
+      const layout = document.getElementById('appLayout');
+      const viewFiles = [
+        'views/monitor.html?v=20261119-1',
+        'views/sonication.html?v=20261119-1',
+        'views/scope.html?v=20261119-1',
+        'views/bode.html?v=20261119-4',
+        'views/finder.html?v=20261119-2',
+        'views/matching.html?v=20261125-1',
+        'views/calibration.html?v=20261119-1'
+      ];
+      const scripts = [
+        'assets/libs/echart/echarts.min.js',
+        'js/signalr.js',
+        'js/configuration.js?v=20261119-16',
+        'js/app.js?v=20261119-31',
+        'js/capacitor-matching.js?v=20261125-1',
+        'js/capacitor-matching-ui.js?v=20261125-1',
+        'js/sidebar-nav.js?v=20261119-3'
+      ];
+      try {
+        const fragments = await Promise.all(viewFiles.map(async (url) => {
+          const res = await fetch(url, { cache: 'no-store' });
+          if (!res.ok) throw new Error('Failed to load ' + url + ' (HTTP ' + res.status + ')');
+          return res.text();
+        }));
+        layout.innerHTML = fragments.join('\n');
+        for (const src of scripts) {
+          await new Promise((resolve, reject) => {
+            const s = document.createElement('script');
+            s.src = src;
+            s.async = false;
+            s.onload = resolve;
+            s.onerror = () => reject(new Error('Failed to load script ' + src));
+            document.body.appendChild(s);
+          });
+        }
+      } catch (err) {
+        layout.innerHTML = '<section class="panel status-panel"><h2>UI Load Error</h2><p>' + String(err && err.message || err) + '</p></section>';
+        console.error(err);
+      }
+    })();
+  </script>
 </body>
 </html>

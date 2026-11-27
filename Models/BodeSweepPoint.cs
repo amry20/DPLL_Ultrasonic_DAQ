@@ -6,6 +6,14 @@ namespace DPLL_Ultrasonic_DAQ.Models;
 /// </summary>
 public sealed class BodeSweepPoint
 {
+    public float? AdaptiveBracketHz { get; set; }
+    public byte AdaptiveStatus { get; set; }
+    public ushort? RefinementStage { get; set; }
+    public byte PointRole { get; set; }
+    public float? ReferenceCurrentChangePct { get; set; }
+    public float? ReferencePhaseChangeDeg { get; set; }
+    public float? VariationCurrent_mA { get; set; }
+    public float? AdaptiveCandidateHz { get; set; }
     /// <summary>0 = COMPLETED/IDLE, 1 = RUNNING, 2 = ABORTED</summary>
     public byte State { get; set; }
 

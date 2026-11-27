@@ -14,6 +14,7 @@ builder.Services.Configure<SerialOptions>(builder.Configuration.GetSection(Seria
 // --- Services ---
 builder.Services.AddSingleton<SerialDeviceService>();
 builder.Services.AddSingleton<CsvLoggerService>();
+builder.Services.AddSingleton<SweepStartGuard>();
 builder.Services.AddSignalR().AddJsonProtocol(options =>
 {
     // The JS client reads PascalCase property names (cfg.Kp, t.ReferenceFrequencyHz).
@@ -43,6 +44,7 @@ app.MapHub<DpllHub>("/hubs/dpll");
 var device = app.Services.GetRequiredService<SerialDeviceService>();
 var hubContext = app.Services.GetRequiredService<IHubContext<DpllHub>>();
 var logger = app.Services.GetRequiredService<CsvLoggerService>();
+var sweepGuard = app.Services.GetRequiredService<SweepStartGuard>();
 
 app.Lifetime.ApplicationStarted.Register(() =>
 {
@@ -67,8 +69,10 @@ app.Lifetime.ApplicationStarted.Register(() =>
         hubContext.Clients.All.SendAsync("SonicationStatus", status);
 
     // Broadcast Bode Phase Response sweep point frames.
-    device.BodeSweepPointReceived += point =>
+    device.BodeSweepPointReceived += point => {
+        if (point.State is 0 or 2) sweepGuard.Complete();
         hubContext.Clients.All.SendAsync("BodeSweepPoint", point);
+    };
 
     // Broadcast ADC waveform snapshot frames.
     device.AdcSnapshotReceived += snapshot =>

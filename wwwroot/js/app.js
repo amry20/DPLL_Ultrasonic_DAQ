@@ -102,6 +102,9 @@ const els = {
   frontEndAttenInput: $('frontEndAttenInput'),
   goertzelPhaseOffsetInput: $('goertzelPhaseOffsetInput'),
   burdenCompEnabledInput: $('burdenCompEnabledInput'),
+  refResistanceInput: $('refResistanceInput'),
+  refCapacitanceInput: $('refCapacitanceInput'),
+  refCompEnabledInput: $('refCompEnabledInput'),
   jumperModal: $('jumperModal'),
   modalTitleText: $('modalTitleText'),
   modalSourceText: $('modalSourceText'),
@@ -170,12 +173,22 @@ const els = {
   bodeRestGapInput: $('bodeRestGapInput'),
   bodeCalcDisplay: $('bodeCalcDisplay'),
   startBodeBtn: $('startBodeBtn'),
+  trueResonanceFinderBtn: $('trueResonanceFinderBtn'),
+  trueResonanceFinderStatus: $('trueResonanceFinderStatus'),
+  finderHistoryBody: $('finderHistoryBody'),
+  finderHistoryExportBtn: $('finderHistoryExportBtn'),
+  finderExplanation: $('finderExplanation'),
+  finderObjectiveInput: $('finderObjectiveInput'),
+  finderMeasurement: $('finderMeasurement'),
+  finderPlanText: $('finderPlanText'),
   stopBodeBtn: $('stopBodeBtn'),
   bodeUnitDegBtn: $('bodeUnitDegBtn'),
   bodeUnitNsBtn: $('bodeUnitNsBtn'),
   copyBodeImgBtn: $('copyBodeImgBtn'),
   downloadBodeImgBtn: $('downloadBodeImgBtn'),
   downloadBodeCsvBtn: $('downloadBodeCsvBtn'),
+  downloadFineCsvBtn: $('downloadFineCsvBtn'),
+  downloadFinePngBtn: $('downloadFinePngBtn'),
   clearBodeBtn: $('clearBodeBtn'),
   bodeStatusChip: $('bodeStatusChip'),
   bodeProgressWrapper: $('bodeProgressWrapper'),
@@ -185,6 +198,7 @@ const els = {
   bodeSummaryBar: $('bodeSummaryBar'),
   bodeZeroCrossText: $('bodeZeroCrossText'),
   bodeTargetCrossText: $('bodeTargetCrossText'),
+  bodeResonanceCandidateText: $('bodeResonanceCandidateText'),
   bodeApplyCenterBtn: $('bodeApplyCenterBtn'),
   bodeSelectedPointBar: $('bodeSelectedPointBar'),
   bodeSelectedPointText: $('bodeSelectedPointText'),
@@ -195,6 +209,7 @@ const els = {
   bodeChart: $('bodeChart'),
   bodeTable: $('bodeTable'),
   bodeTableBody: $('bodeTableBody'),
+  fineBodeTableBody: $('fineBodeTableBody'),
   scopeCaptureBtn: $('scopeCaptureBtn'),
   scopeContinuousCheck: $('scopeContinuousCheck'),
   scopeDownloadImgBtn: $('scopeDownloadImgBtn'),
@@ -390,6 +405,9 @@ function onConfiguration(cfg) {
   if (els.frontEndAttenInput) els.frontEndAttenInput.value = cfg.FrontEndAttenuation == null ? '' : fmt(cfg.FrontEndAttenuation, 6);
   if (els.goertzelPhaseOffsetInput) els.goertzelPhaseOffsetInput.value = cfg.GoertzelPhaseOffsetDeg == null ? '' : fmt(cfg.GoertzelPhaseOffsetDeg, 2);
   if (els.burdenCompEnabledInput) els.burdenCompEnabledInput.value = cfg.BurdenCompEnabled == null ? '' : String(cfg.BurdenCompEnabled);
+  if (els.refResistanceInput) els.refResistanceInput.value = cfg.RefResistanceOhms == null ? '' : fmt(cfg.RefResistanceOhms, 2);
+  if (els.refCapacitanceInput) els.refCapacitanceInput.value = cfg.RefCapacitanceNf == null ? '' : fmt(cfg.RefCapacitanceNf, 4);
+  if (els.refCompEnabledInput) els.refCompEnabledInput.value = cfg.RefCompEnabled == null ? '' : String(cfg.RefCompEnabled);
   els.trackingDirectionStatus.textContent = cfg.TrackingDirection == null
     ? 'Active direction: unknown / unsupported GET'
     : `Active direction: ${cfg.TrackingDirection === 1 ? 'Inverted' : 'Normal'}`;
@@ -632,7 +650,8 @@ function initCharts() {
       const zr = bodeEc.getZr();
       if (zr && typeof zr.on === 'function') {
         zr.on('click', (ev) => {
-          const validPts = bodeState.results.filter(r => r.valid);
+          if (ev.target) return; // Symbols/markers are handled by the chart event.
+          const validPts = bodeState.coarseResults.filter(r => r.valid);
           if (validPts.length === 0) return;
           const px = [ev.offsetX, ev.offsetY];
           if (typeof bodeEc.containPixel === 'function' && !bodeEc.containPixel('grid', px)) return;
@@ -656,6 +675,42 @@ function initCharts() {
       }
     }
     state.charts.bode = bodeEc;
+  }
+  const matchingSweepDom = document.getElementById('matchingSweepChart');
+  if (matchingSweepDom) {
+    const matchingSweepEc = echarts.init(matchingSweepDom, null, { renderer: 'canvas', useDirtyRect: true });
+    matchingSweepEc.setOption(makeBodeChartOption('deg'));
+    state.charts.matchingSweep = matchingSweepEc;
+  }
+  const finderCoarseDom = document.getElementById('finderCoarseChart');
+  if (finderCoarseDom) {
+    const finderCoarseEc = echarts.init(finderCoarseDom, null, { renderer: 'canvas', useDirtyRect: true });
+    finderCoarseEc.setOption(makeBodeChartOption('deg'));
+    state.charts.finderCoarse = finderCoarseEc;
+  }
+  const fineDom = document.getElementById('fineBodeChart');
+  if (fineDom) {
+    const fineEc = echarts.init(fineDom, null, { renderer: 'canvas', useDirtyRect: true });
+    fineEc.setOption(makeBodeChartOption('deg'));
+    fineEc.on('click', params => {
+      const pt = params?.data?.meta;
+      if (pt?.valid) selectBodePoint(pt);
+    });
+    fineEc.getZr()?.on('click', ev => {
+      if (ev.target) return;
+      const validPts = bodeState.fineResults.filter(r => r.valid);
+      if (!validPts.length) return;
+      const px = [ev.offsetX, ev.offsetY];
+      if (!fineEc.containPixel('grid', px)) return;
+      const coord = fineEc.convertFromPixel({ seriesIndex: 0 }, px);
+      if (!Array.isArray(coord) || !Number.isFinite(coord[0])) return;
+      let nearest = validPts[0];
+      for (const pt of validPts) {
+        if (Math.abs(pt.target - coord[0]) < Math.abs(nearest.target - coord[0])) nearest = pt;
+      }
+      selectBodePoint(nearest);
+    });
+    state.charts.fineBode = fineEc;
   }
   const scopeDom = document.getElementById('scopeChart');
   if (scopeDom) {
@@ -1360,6 +1415,7 @@ function onDownloadCalibrationCsv() {
     `# DPLL Ultrasonic Frequency Calibration Report`,
     `# Export Date: ${now.toISOString()}`,
     `# Generator Source: ${getGeneratorSourceName()}`,
+    `# Reference RC: enabled=${state.config?.RefCompEnabled ?? 'unsupported'}; R=${state.config?.RefResistanceOhms ?? 'N/A'} ohm; C=${state.config?.RefCapacitanceNf ?? 'N/A'} nF; phase correction=+atan(2*pi*f*R*C)`,
     `# Target Range: ${els.calStartFreqInput ? els.calStartFreqInput.value : ''} Hz - ${els.calStopFreqInput ? els.calStopFreqInput.value : ''} Hz (Step: ${els.calStepFreqInput ? els.calStepFreqInput.value : ''} Hz)`,
     `# Settle Time: ${els.calSettleTimeInput ? els.calSettleTimeInput.value : ''} ms`,
     `# Total Steps: ${calState.results.length}`,
@@ -1553,12 +1609,164 @@ const bodeState = {
   running: false,
   unit: 'deg', // 'deg' | 'ns'
   results: [],
+  coarseResults: [],
+  fineResults: [],
+  fineSweep: null,
+  fineStageSize: 7,
+  activeSweep: 'phase',
   selectedPoint: null,
   targetCrossFreqHz: null,
   zeroCrossFreqHz: null,
+  resonanceCandidate: null,
+  coarseCandidate: null,
+  coarseSweep: null,
+  finderBaselineHz: null,
+  finderBaselineStepHz: null,
+  finderRun: null,
+  finderObjective: 'current_peak',
+  finderSeriesId: null,
+  finderStage: 0,
+  finderStablePasses: 0,
+  finderTrackHz: null,
+  finderLastStepHz: null,
   pulseOnMs: 60,
   restGapMs: 150,
 };
+
+const finderHistoryKey = 'dpll.trueResonanceFinder.history.v1';
+function getCapacitorMatchingSweep() {
+  const sweep = bodeState.coarseSweep;
+  if (bodeState.running || !sweep?.completed || !sweep.matching) throw new Error('Complete a new phase sweep after entering the installed capacitor and condition. For older untagged data, export/import the phase CSV with its known capacitor and conditions. Aborted sweeps cannot be saved.');
+  const fields = ['FirmwareVersion', 'PhaseSource', 'GeneratorSource', 'ReferenceCaptureEdge', 'ZcdCaptureEdge',
+    'GoertzelPhaseOffsetDeg', 'BurdenResistanceOhms', 'BurdenCapacitanceNf', 'CtSecondaryInductanceMh',
+    'CtTurnsRatio', 'FrontEndAttenuation', 'BurdenCompEnabled', 'RefCompEnabled', 'RefResistanceOhms', 'RefCapacitanceNf', 'DdsMcoClock'];
+  const calibration = Object.fromEntries(fields.map(k => [k, sweep.configuration[k] ?? null]));
+  if (sweep.endConfiguration && fields.some(k => (sweep.configuration[k] ?? null) !== (sweep.endConfiguration[k] ?? null)))
+    throw new Error('Generator or phase calibration changed during the sweep. Use one stable acquisition configuration.');
+  return { ...sweep.matching, id: sweep.id, savedAt: new Date().toISOString(), phaseSource: sweep.configuration.PhaseSource,
+    signature: JSON.stringify({calibration,pulseOnMs:sweep.pulseOnMs,restGapMs:sweep.restGapMs}),
+    acquisition: { ...calibration, pulseOnMs:sweep.pulseOnMs, restGapMs:sweep.restGapMs },
+    points: bodeState.coarseResults.map(p => ({target:p.target,currentMa:p.currentMa,phaseDeg:p.phaseDeg,valid:p.valid,timestamp:p.timestamp})) };
+}
+let finderHistory = [];
+try {
+  const saved = JSON.parse(localStorage.getItem(finderHistoryKey) || '[]');
+  if (Array.isArray(saved)) finderHistory = saved.slice(-100);
+} catch (_) { /* Browser storage may be unavailable. The current session still works. */ }
+
+function describeFinderEntry(entry, history) {
+  if (entry.adaptive) {
+    const detail = entry.status === 'Noise limited' ? 'Peak prominence was not greater than three times the residual variation; no further refinement or expansion.'
+      : entry.status === 'Reference changed' ? 'Fixed-frequency reference changed beyond the stage tolerance; the stationary-response assumption is not supported.'
+      : entry.status === 'Budget reached' ? 'Measurement budget reached before the target was established.'
+      : entry.status === 'Aborted' || entry.status === 'Frequency boundary' ? 'Search stopped; response is not validated.'
+      : 'Bracket width is an algorithmic interval, not a measured confidence interval.';
+    const refs = [entry.referenceCurrentChangePct, entry.referencePhaseChangeDeg, entry.variationCurrentMa].every(Number.isFinite)
+      ? ` Reference change: ${entry.referenceCurrentChangePct.toFixed(3)}% current, ${entry.referencePhaseChangeDeg.toFixed(3)} deg phase. Residual variation: ${entry.variationCurrentMa.toFixed(3)} mA.` : '';
+    return `${entry.validPoints} valid measurements; remaining bracket ${entry.finalBracketHz == null ? 'unknown' : entry.finalBracketHz.toFixed(2) + ' Hz'}, target ${entry.resolutionHz.toFixed(2)} Hz. ${detail}${refs}`;
+  }
+  if (entry.objective === 'phase_zero') return entry.fineHz == null
+    ? 'No continuous rising PWM-current zero crossing was established in this measurement.'
+    : `Rising PWM-current zero crossing at ${entry.fineHz.toFixed(2)} Hz. This is an electrical phase measurement; mechanical resonance is unverified.`;
+  if (entry.candidateQuality?.ambiguous) return 'Two response peaks have similar ranking. The selected peak remains provisional; convergence is withheld.';
+  if (entry.fineHz == null) return entry.status === 'Aborted'
+    ? 'Measurement stopped before a fine peak was established.'
+    : 'No interior current peak was identified in this measurement.';
+  const peers = history.filter(r => r.seriesId === entry.seriesId && r.fineHz != null && r.time < entry.time);
+  if (!peers.length) return `Fine peak ${entry.fineHz.toFixed(1)} Hz is the reference for this sweep series.`;
+  const first = peers[0];
+  const previous = peers[peers.length - 1];
+  const fromFirst = entry.fineHz - first.fineHz;
+  const fromPrevious = entry.fineHz - previous.fineHz;
+  const direction = fromFirst > 0 ? 'higher' : fromFirst < 0 ? 'lower' : 'unchanged';
+  const resolution = Math.max(entry.stepHz || 0, first.stepHz || 0);
+  const currentChange = Number.isFinite(first.currentMa) && first.currentMa > 0 && Number.isFinite(entry.currentMa)
+    ? ` Current peak changed ${((entry.currentMa / first.currentMa - 1) * 100).toFixed(1)}% from first verify.` : '';
+  if (Math.abs(fromFirst) <= resolution) return `Peak is within one ${resolution.toFixed(1)} Hz sweep step of first verify; no resolvable frequency shift.${currentChange}`;
+  return `Peak is ${Math.abs(fromFirst).toFixed(1)} Hz ${direction} than first verify and ${Math.abs(fromPrevious).toFixed(1)} Hz ${fromPrevious >= 0 ? 'higher' : 'lower'} than previous verify.${currentChange} Liquid/vial temperature, vial geometry, loading and drive conditions may contribute; this data does not isolate a cause.`;
+}
+
+function renderFinderHistory() {
+  if (!els.finderHistoryBody) return;
+  els.finderHistoryBody.replaceChildren();
+  if (els.finderHistoryExportBtn) els.finderHistoryExportBtn.disabled = finderHistory.length === 0;
+  if (!finderHistory.length) {
+    const row = els.finderHistoryBody.insertRow();
+    const cell = row.insertCell(); cell.colSpan = 12; cell.textContent = 'No verifications yet.';
+    return;
+  }
+  finderHistory.slice().reverse().forEach((entry, index) => {
+    const row = els.finderHistoryBody.insertRow();
+    [finderHistory.length - index, entry.stage ?? '—', new Date(entry.time).toLocaleString(),
+      entry.initialHz.toFixed(1), entry.fineHz == null ? '—' : entry.fineHz.toFixed(1),
+      Number.isFinite(entry.stepHz) ? entry.stepHz.toFixed(2) : '—',
+      Number.isFinite(entry.peakWidthHz) ? entry.peakWidthHz.toFixed(1) : '—',
+      entry.localPeakCount ?? '—',
+      entry.shiftFromFirstHz == null ? '—' : `${entry.shiftFromFirstHz >= 0 ? '+' : ''}${entry.shiftFromFirstHz.toFixed(1)}`,
+      entry.currentMa == null ? '—' : entry.currentMa.toFixed(1), entry.status,
+      describeFinderEntry(entry, finderHistory)]
+      .forEach(value => { row.insertCell().textContent = String(value); });
+  });
+}
+
+function clearFinderHistory() {
+  finderHistory = [];
+  try { localStorage.removeItem(finderHistoryKey); } catch (_) { /* Session history is cleared. */ }
+  renderFinderHistory();
+  if (els.finderExplanation) els.finderExplanation.textContent = 'The first fine sweep establishes a reference. Later results show observed changes from that reference and the previous verification.';
+}
+
+function recordFinderRun(status, candidate = null) {
+  const run = bodeState.finderRun;
+  if (!run) return;
+  const fineHz = candidate?.frequencyHz ?? null;
+  const first = finderHistory.find(r => r.seriesId === run.seriesId && r.fineHz != null);
+  const firstFineHz = first?.firstFineHz ?? first?.fineHz ?? fineHz;
+  const shiftFromFirstHz = fineHz === null || firstFineHz === null ? null : fineHz - firstFineHz;
+  const actualStatus = fineHz === null ? status : ['Noise limited', 'Reference changed', 'Frequency boundary', 'Bracket resolved', 'Budget reached', 'Measured once', 'Ambiguous', 'Refining', 'Peak repeatable', 'Phase crossing repeatable', 'Stage limit'].includes(status) ? status
+    : !first ? 'Reference' : Math.abs(shiftFromFirstHz) <= Math.max(run.stepHz, first.stepHz) ? 'Consistent' : 'Shifted';
+  const scanPoints = bodeState.results.filter(p => !p.pointRole || p.pointRole === 1);
+  const localPeakCount = scanPoints.filter((p, i, a) => p.valid && p.currentMa > 0 && i > 0 && i < a.length - 1 &&
+    a[i - 1].valid && a[i + 1].valid && a[i - 1].refinementStage === p.refinementStage && a[i + 1].refinementStage === p.refinementStage &&
+    p.currentMa > a[i - 1].currentMa && p.currentMa >= a[i + 1].currentMa).length;
+  const entry = { ...run, time: new Date().toISOString(), fineHz,
+    shiftHz: fineHz === null ? null : fineHz - run.initialHz,
+    firstFineHz, shiftFromFirstHz,
+    currentMa: candidate?.currentMa ?? null,
+    phaseDeg: candidate?.phaseDeg ?? null,
+    phaseNs: candidate?.phaseNs ?? null,
+    phaseCrossingHz: candidate?.phaseCrossingHz ?? null,
+    validPoints: bodeState.results.filter(r => r.valid).length,
+    localPeakCount,
+    candidateQuality: candidate ? { prominenceMa: candidate.prominenceMa, noiseMa: candidate.noiseMa,
+      widthHz: candidate.widthHz, ambiguous: candidate.ambiguous } : null,
+    status: actualStatus };
+  const engineerNote = describeFinderEntry(entry, finderHistory);
+  if (bodeState.fineSweep) Object.assign(bodeState.fineSweep, entry);
+  entry.engineerNote = engineerNote;
+  finderHistory.push(entry);
+  finderHistory = finderHistory.slice(-100);
+  bodeState.finderRun = null;
+  try { localStorage.setItem(finderHistoryKey, JSON.stringify(finderHistory)); } catch (_) { /* Keep session history. */ }
+  renderFinderHistory();
+  if (els.finderExplanation) els.finderExplanation.textContent = engineerNote;
+  log(actualStatus === 'Consistent' ? 'ok' : 'info', `[Response Finder] ${actualStatus}: initial ${entry.initialHz.toFixed(1)} Hz, fine ${fineHz === null ? 'N/A' : fineHz.toFixed(1) + ' Hz'}, vs first verify ${shiftFromFirstHz === null ? 'N/A' : shiftFromFirstHz.toFixed(1) + ' Hz'}. ${engineerNote}`);
+  return entry;
+}
+
+function downloadFinderHistory() {
+  if (!finderHistory.length) return;
+  const header = 'Run,Time_UTC,Series_ID,Stage,Local_Peak_Count,Initial_Hz,Sweep_Start_Hz,Sweep_Stop_Hz,Step_Hz,Peak_Width_Hz,Step_Selection,Fine_Hz,Shift_From_Initial_Hz,First_Verify_Hz,Shift_From_First_Verify_Hz,Current_Peak_mA,Phase_Crossing_Hz,Valid_Points,Status,Engineer_Note,Objective,Phase_At_Response_Deg,Phase_At_Response_Ns,Planned_Points,Planned_ON_ms';
+  const csvCell = value => `"${String(value ?? '').replace(/"/g, '""')}"`;
+  const lines = finderHistory.map((r, i) => [i + 1, r.time, r.seriesId ?? '', r.stage ?? '', r.localPeakCount ?? '', r.initialHz, r.startHz, r.stopHz, r.stepHz, r.peakWidthHz ?? '', r.stepSelection ?? '',
+    r.fineHz ?? '', r.shiftHz ?? '', r.firstFineHz ?? '', r.shiftFromFirstHz ?? '', r.currentMa ?? '', r.phaseCrossingHz ?? '', r.validPoints, r.status, describeFinderEntry(r, finderHistory), r.objective ?? 'current_peak', r.phaseDeg ?? '', r.phaseNs ?? '', r.plannedPoints ?? '', r.plannedOnMs ?? ''].map(csvCell).join(','));
+  const url = URL.createObjectURL(new Blob([[header, ...lines].join('\r\n')], { type: 'text/csv;charset=utf-8' }));
+  const link = document.createElement('a'); link.href = url;
+  link.download = `resonance_verification_history_${new Date().toISOString().replace(/[:.]/g, '-')}.csv`;
+  document.body.appendChild(link); link.click(); link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+renderFinderHistory();
 
 function flashInputField(el) {
   if (!el || !el.classList) return;
@@ -1570,19 +1778,18 @@ function flashInputField(el) {
 function selectBodePoint(pt) {
   if (!pt || !pt.valid) return;
   bodeState.selectedPoint = pt;
+  const fromFine = bodeState.fineResults.includes(pt);
   if (els.bodeSelectedPointBar) els.bodeSelectedPointBar.hidden = false;
   if (els.bodeSelectedPointText) {
     const degSign = pt.phaseDeg >= 0 ? '+' : '';
     const nsSign = pt.phaseNs >= 0 ? '+' : '';
     els.bodeSelectedPointText.textContent =
-      `#${pt.step} · ${pt.target.toFixed(1)} Hz (Meas: ${pt.measured.toFixed(2)} Hz) · Phase: ${degSign}${pt.phaseDeg.toFixed(2)}° (${nsSign}${pt.phaseNs.toFixed(1)} ns)`;
+      `${fromFine ? 'Fine' : 'Phase'} #${pt.step} · ${pt.target.toFixed(1)} Hz (Meas: ${pt.measured.toFixed(2)} Hz) · Phase: ${degSign}${pt.phaseDeg.toFixed(2)}° (${nsSign}${pt.phaseNs.toFixed(1)} ns)`;
   }
-  if (els.bodeTableBody && els.bodeTableBody.children) {
-    for (const row of Array.from(els.bodeTableBody.children)) {
-      if (row.dataset && Number(row.dataset.step) === pt.step) {
-        row.classList.add('bode-row-selected');
-      } else if (row.classList) {
-        row.classList.remove('bode-row-selected');
+  for (const [tableBody, active] of [[els.bodeTableBody, !fromFine], [els.fineBodeTableBody, fromFine]]) {
+    if (tableBody?.children) {
+      for (const row of Array.from(tableBody.children)) {
+        row.classList.toggle('bode-row-selected', active && Number(row.dataset?.step) === pt.step);
       }
     }
   }
@@ -1710,6 +1917,7 @@ function updateBodeCalcDisplay() {
   const steps = Math.max(1, Math.min(5000, Math.floor((stopF - startF) / stepF + 1.0001)));
   const totalSec = ((steps * (pulseMs + gapMs + 5)) / 1000.0).toFixed(1);
   els.bodeCalcDisplay.textContent = `${steps} steps · ~${totalSec} s`;
+  updateFinderPreview();
 }
 
 ['bodeStartFreqInput', 'bodeStopFreqInput', 'bodeStepFreqInput', 'bodePulseOnInput', 'bodeRestGapInput'].forEach(id => {
@@ -1746,6 +1954,7 @@ function setBodeBadge(status) {
 }
 
 function setBodeInputsDisabled(disabled) {
+  if (els.finderObjectiveInput) els.finderObjectiveInput.disabled = disabled;
   ['bodeStartFreqInput', 'bodeStopFreqInput', 'bodeStepFreqInput', 'bodePulseOnInput', 'bodeRestGapInput'].forEach(id => {
     if (els[id]) els[id].disabled = disabled;
   });
@@ -1761,15 +1970,21 @@ function setBodeUnit(unit) {
   }
   if (state.charts?.bode) {
     state.charts.bode.setOption(makeBodeChartOption(bodeState.unit), true);
+    state.charts.matchingSweep?.setOption(makeBodeChartOption(bodeState.unit), true);
+    state.charts.finderCoarse?.setOption(makeBodeChartOption(bodeState.unit), true);
+    state.charts.fineBode?.setOption(makeBodeChartOption(bodeState.unit), true);
     refreshBodeChartData();
   }
 }
 
 function refreshBodeChartData() {
+  updateFineExportButtons();
   if (!state.charts?.bode) return;
   const isDeg = bodeState.unit === 'deg';
-  const validPts = bodeState.results.filter(r => r.valid);
-  const selStep = bodeState.selectedPoint?.step ?? null;
+  const draw = (chart, points, candidate) => {
+  if (!chart) return;
+  const validPts = points.filter(r => r.valid).sort((a, b) => a.target - b.target);
+  const selStep = points.includes(bodeState.selectedPoint) ? bodeState.selectedPoint.step : null;
 
   const phaseSeriesData = validPts.map(r => {
     const isSel = selStep !== null && r.step === selStep;
@@ -1788,12 +2003,64 @@ function refreshBodeChartData() {
     meta: r,
   }));
 
-  state.charts.bode.setOption({
+  chart.setOption({
     series: [
-      { data: phaseSeriesData },
+      {
+        data: phaseSeriesData,
+        markPoint: candidate ? {
+          symbol: 'pin', symbolSize: 48,
+          label: { formatter: 'Candidate', color: '#111827', fontSize: 9, fontWeight: 'bold' },
+          itemStyle: { color: '#fbbf24' },
+          data: [{ coord: [candidate.frequencyHz, isDeg ? candidate.phaseDeg : candidate.phaseNs],
+            meta: validPts.reduce((best, p) => !best || Math.abs(p.target - candidate.frequencyHz) <= Math.abs(best.target - candidate.frequencyHz) ? p : best, null) }],
+        } : { data: [] },
+      },
       { data: currentSeriesData },
     ],
   });
+  };
+  draw(state.charts.bode, bodeState.coarseResults, bodeState.coarseCandidate);
+  draw(state.charts.matchingSweep, bodeState.coarseResults, bodeState.coarseCandidate);
+  draw(state.charts.finderCoarse, bodeState.coarseResults, bodeState.coarseCandidate);
+  if (bodeState.finderObjective === 'current_peak' && state.charts.fineBode) {
+    const series = [];
+    // Each stage has a hue pair. Phase is solid/circle; current is
+    // dashed/diamond, so traces remain distinguishable without colour alone.
+    const totalStages = Math.max(1, ...bodeState.fineResults.map((p, i) => p.refinementStage || Math.floor(i / bodeState.fineStageSize) + 1));
+    for (let stage = 0; stage < totalStages; stage++) {
+      const size = bodeState.fineStageSize;
+      const points = bodeState.fineResults.filter((p, i) => (p.refinementStage || Math.floor(i / size) + 1) === stage + 1 && (!p.pointRole || p.pointRole === 1));
+      const hue = (260 + stage * 137.508) % 360;
+      const phaseColor = `hsl(${hue}, 75%, 65%)`;
+      const currentColor = `hsl(${hue}, 85%, 82%)`;
+      for (const current of [false, true]) series.push({
+        name: `${current ? 'Current' : 'Phase'} · stage ${stage + 1}`,
+        type: 'line', yAxisIndex: current ? 1 : 0, symbol: current ? 'diamond' : 'circle', symbolSize: 6,
+        lineStyle: { color: current ? currentColor : phaseColor, width: stage === totalStages - 1 ? 2.8 : 1.8, type: current ? 'dashed' : 'solid', opacity: stage === totalStages - 1 ? 1 : 0.8 },
+        itemStyle: { color: current ? currentColor : phaseColor },
+        markPoint: !current && bodeState.resonanceCandidate && stage === (bodeState.resonanceCandidate.refinementStage || Math.floor(bodeState.fineResults.length / size)) - 1
+          ? { symbol: 'pin', symbolSize: 42, label: { formatter: bodeState.resonanceCandidate.ambiguous ? 'Tentative' : 'Peak', fontSize: 9 },
+            data: [{ coord: [bodeState.resonanceCandidate.frequencyHz, isDeg ? bodeState.resonanceCandidate.phaseDeg : bodeState.resonanceCandidate.phaseNs],
+              meta: points.filter(p => p.valid).reduce((best, p) => !best || Math.abs(p.target - bodeState.resonanceCandidate.frequencyHz) <= Math.abs(best.target - bodeState.resonanceCandidate.frequencyHz) ? p : best, null) }] }
+          : { data: [] },
+        data: points.filter(p => p.valid).map(p => ({ meta: p,
+          value: [p.target, current ? p.currentMa : isDeg ? p.phaseDeg : p.phaseNs],
+          symbolSize: bodeState.selectedPoint === p ? 12 : 6,
+          itemStyle: bodeState.selectedPoint === p ? { color: '#fbbf24' } : undefined })),
+      });
+    }
+    const references = bodeState.fineResults.filter(p => p.valid && (p.pointRole === 2 || p.pointRole === 3));
+    if (references.length) for (const current of [false, true]) series.push({
+      name: current ? 'Reference current' : 'Reference phase', type: 'scatter', yAxisIndex: current ? 1 : 0,
+      symbol: current ? 'rect' : 'triangle', symbolSize: 7, itemStyle: { color: current ? '#f8fafc' : '#94a3b8' },
+      data: references.map(p => ({ meta: p, value: [p.target, current ? p.currentMa : isDeg ? p.phaseDeg : p.phaseNs] })),
+    });
+    state.charts.fineBode.setOption({ grid: { top: 52 }, legend: { type: 'scroll', orient: 'horizontal', left: 8, right: 8, top: 2,
+      pageIconColor: '#cbd5e1', pageTextStyle: { color: '#cbd5e1' },
+      data: series.map(s => s.name), textStyle: { fontSize: 10 } },
+      yAxis: [{ nameTextStyle: { color: '#cbd5e1' }, axisLabel: { color: '#cbd5e1' }, axisLine: { lineStyle: { color: '#64748b' } } },
+        { nameTextStyle: { color: '#cbd5e1' }, axisLabel: { color: '#cbd5e1' }, axisLine: { lineStyle: { color: '#64748b' } } }], series }, { replaceMerge: ['series'] });
+  } else draw(state.charts.fineBode, bodeState.fineResults, bodeState.resonanceCandidate);
 }
 
 function findAllLinearCrossings(points, prop, targetVal) {
@@ -1844,12 +2111,209 @@ function findLinearCrossing(points, prop, targetVal) {
   return pool[0].freq;
 }
 
+// The current-response peak is the fine-sweep target. Keep phase crossing as a
+// separate diagnostic because compensation can shift it away from the peak.
+function detectBodeResonanceCandidate(points, crossings) {
+  const valid = points.filter(p => p.valid && Number.isFinite(p.target) && Number.isFinite(p.currentMa) && p.currentMa > 0)
+    .slice().sort((a, b) => a.target - b.target);
+  const adaptiveRun = bodeState.finderRun || bodeState.fineSweep;
+  if (bodeState.activeSweep === 'fine' && adaptiveRun?.adaptive && valid.length) {
+    const run = adaptiveRun;
+    const completedReference = points.filter(p => p.pointRole === 3).slice(-1)[0];
+    if (points.some(p => p.pointRole === 2 || p.pointRole === 3)) {
+      if (!completedReference || !Number.isFinite(completedReference.candidateFrequency)) return null;
+      const peak = points.find(p => p.valid && p.pointRole === 1 && p.refinementStage === completedReference.refinementStage && Math.abs(p.target - completedReference.candidateFrequency) < 0.01);
+      if (!peak) return null;
+      return { frequencyHz: peak.target, currentPeakHz: peak.target, currentMa: peak.currentMa,
+        phaseDeg: peak.phaseDeg, phaseNs: peak.phaseNs, objective: 'current_peak', phaseCrossingHz: null,
+        distanceHz: null, stepHz: run.resolutionHz, refinementStage: peak.refinementStage,
+        ambiguous: completedReference.adaptiveStatus === 5 || completedReference.adaptiveStatus === 6 };
+    }
+    if (run.objective === 'phase_zero') {
+      let a = valid.find(p => p.phaseDeg === 0), b = a;
+      if (!a) {
+        for (let i = 1; i < valid.length; i++) {
+          if (valid[i - 1].phaseDeg < 0 && valid[i].phaseDeg > 0 && valid[i].phaseDeg - valid[i - 1].phaseDeg <= 180) {
+            a = valid[i - 1]; b = valid[i]; break;
+          }
+        }
+      }
+      if (!a || !b) return null;
+      const t = a === b ? 0 : -a.phaseDeg / (b.phaseDeg - a.phaseDeg);
+      const frequencyHz = a.target + t * (b.target - a.target);
+      return { frequencyHz, currentMa: a.currentMa + t * (b.currentMa - a.currentMa), phaseDeg: 0, phaseNs: 0,
+        objective: 'phase_zero', phaseCrossingHz: frequencyHz, distanceHz: null, stepHz: run.resolutionHz, ambiguous: false };
+    }
+    const size = run.stagePoints || 7;
+    const completed = Math.floor(points.length / size) * size;
+    const latest = points.slice(Math.max(0, completed - size), completed).filter(p => p.valid).sort((a, b) => a.target - b.target);
+    if (latest.length < size) return null;
+    let bestIndex = 0, bestValue = latest[0].currentMa;
+    for (let i = 1; i < latest.length - 1; i++) {
+      const value = (latest[i - 1].currentMa + 2 * latest[i].currentMa + latest[i + 1].currentMa) / 4;
+      if (value > bestValue) { bestValue = value; bestIndex = i; }
+    }
+    if (latest[latest.length - 1].currentMa > bestValue) bestIndex = latest.length - 1;
+    if (bestIndex === 0 || bestIndex === latest.length - 1) return null;
+    const peak = latest[bestIndex];
+    return { frequencyHz: peak.target, currentPeakHz: peak.target, currentMa: peak.currentMa,
+      phaseDeg: peak.phaseDeg, phaseNs: peak.phaseNs, objective: 'current_peak', phaseCrossingHz: null,
+      distanceHz: null, stepHz: run.resolutionHz, ambiguous: false };
+  }
+  if (valid.length < 7) return null;
+  const median = values => {
+    const sorted = values.slice().sort((a, b) => a - b);
+    return sorted[Math.floor(sorted.length / 2)];
+  };
+  const stepHz = median(valid.slice(1).map((p, i) => p.target - valid[i].target));
+  if (!(stepHz > 0)) return null;
+  if (bodeState.finderObjective === 'phase_zero') {
+    const zeros = [];
+    for (let i = 1; i < valid.length; i++) {
+      const a = valid[i - 1], b = valid[i];
+      if (!(Number.isFinite(a.phaseDeg) && Number.isFinite(b.phaseDeg)) ||
+          b.target - a.target > 1.6 * stepHz || b.phaseDeg - a.phaseDeg > 180 ||
+          !(a.phaseDeg <= 0 && b.phaseDeg >= 0 && b.phaseDeg > a.phaseDeg)) continue;
+      const fraction = -a.phaseDeg / (b.phaseDeg - a.phaseDeg);
+      const frequencyHz = a.target + fraction * (b.target - a.target);
+      zeros.push({ frequencyHz, currentMa: a.currentMa + fraction * (b.currentMa - a.currentMa),
+        phaseDeg: 0, phaseNs: 0, currentPeakHz: null, phaseCrossingHz: frequencyHz,
+        distanceHz: null, stepHz, ambiguous: false, objective: 'phase_zero' });
+    }
+    if (!zeros.length) return null;
+    if (bodeState.activeSweep === 'fine' && bodeState.finderTrackHz !== null) {
+      zeros.sort((a, b) => Math.abs(a.frequencyHz - bodeState.finderTrackHz) - Math.abs(b.frequencyHz - bodeState.finderTrackHz));
+    } else zeros.sort((a, b) => b.currentMa - a.currentMa);
+    return zeros[0];
+  }
+  // Short symmetric filter suppresses isolated fluctuations without moving a
+  // symmetric peak. Residual MAD estimates noise, not calibrated uncertainty.
+  const y = valid.map((p, i) => i === 0 || i === valid.length - 1 ? p.currentMa
+    : (valid[i - 1].currentMa + 2 * p.currentMa + valid[i + 1].currentMa) / 4);
+  const residuals = valid.map((p, i) => p.currentMa - y[i]);
+  const center = median(residuals);
+  const noiseMa = 1.4826 * median(residuals.map(r => Math.abs(r - center)));
+  const peaks = [];
+  for (let i = 2; i < valid.length - 2; i++) {
+    if (!(y[i] > y[i - 1] && y[i] >= y[i + 1])) continue;
+    let left = i, right = i;
+    while (left > 0 && y[left - 1] <= y[i] && valid[left].target - valid[left - 1].target <= 1.6 * stepHz) left--;
+    while (right < valid.length - 1 && y[right + 1] <= y[i] && valid[right + 1].target - valid[right].target <= 1.6 * stepHz) right++;
+    if (i - left < 2 || right - i < 2) continue;
+    const base = Math.max(Math.min(...y.slice(left, i)), Math.min(...y.slice(i + 1, right + 1)));
+    const prominenceMa = y[i] - base;
+    if (prominenceMa < Math.max(4 * noiseMa, y[i] * 0.015)) continue;
+    const half = y[i] - prominenceMa / 2;
+    let l = i, r = i;
+    while (l > left && y[l] > half) l--;
+    while (r < right && y[r] > half) r++;
+    if (y[l] > half || y[r] > half || r - l < 2) continue;
+    const interpolate = (a, b) => valid[a].target + (half - y[a]) * (valid[b].target - valid[a].target) / (y[b] - y[a]);
+    const widthHz = interpolate(r - 1, r) - interpolate(l, l + 1);
+    // Prominence measures a genuine rise above both shoulders. Height keeps a
+    // very weak but prominent peak from displacing the main system response.
+    let score = prominenceMa * Math.sqrt(y[i]);
+    if (bodeState.activeSweep === 'fine' && bodeState.finderTrackHz !== null) {
+      const gateHz = Math.max(bodeState.finderRun?.peakWidthHz || widthHz, stepHz * 4);
+      const distanceHz = Math.abs(valid[i].target - bodeState.finderTrackHz);
+      if (distanceHz > gateHz) continue;
+      score /= 1 + Math.pow(distanceHz / Math.max(widthHz / 2, stepHz * 2), 2);
+    }
+    peaks.push({ point: valid[i], score, prominenceMa, widthHz });
+  }
+  if (!peaks.length) return null;
+  peaks.sort((a, b) => b.score - a.score);
+  const best = peaks[0];
+  const peak = best.point;
+  const ambiguous = peaks.length > 1 && peaks[1].score >= best.score * 0.8;
+  const rising = crossings.filter(c => c.isRising).sort((a, b) => Math.abs(a.freq - peak.target) - Math.abs(b.freq - peak.target));
+  const phaseCrossingHz = rising.length ? rising[0].freq : null;
+  return { frequencyHz: peak.target, currentPeakHz: peak.target,
+    objective: 'current_peak',
+    currentMa: peak.currentMa, phaseDeg: peak.phaseDeg, phaseNs: peak.phaseNs,
+    phaseCrossingHz, distanceHz: phaseCrossingHz === null ? null : Math.abs(peak.target - phaseCrossingHz), stepHz,
+    prominenceMa: best.prominenceMa, widthHz: best.widthHz, noiseMa, ambiguous, qualityPeakCount: peaks.length };
+}
+
+function planFinderSweep(points, candidate) {
+  const valid = points.filter(p => p.valid && Number.isFinite(p.currentMa) && p.currentMa > 0)
+    .sort((a, b) => a.target - b.target);
+  const index = valid.findIndex(p => p.target === candidate.frequencyHz);
+  // Include targets with invalid measurements: missing signal must not make
+  // the original grid appear coarser than the commanded phase sweep.
+  const targets = [...new Set(points.filter(p => Number.isFinite(p.target)).map(p => p.target))].sort((a, b) => a - b);
+  const pitches = targets.slice(1).map((f, i) => f - targets[i]).filter(d => d > 0).sort((a, b) => a - b);
+  const observedPitch = pitches.length ? pitches[Math.floor(pitches.length / 2)] : candidate.stepHz;
+  const coarseStep = Math.max(0.5, Math.min(candidate.stepHz, observedPitch));
+  let widthHz = null;
+  if (index > 0 && index < valid.length - 1) {
+    const leftFloor = Math.min(...valid.slice(0, index).map(p => p.currentMa));
+    const rightFloor = Math.min(...valid.slice(index + 1).map(p => p.currentMa));
+    const halfHeight = (candidate.currentMa + Math.max(leftFloor, rightFloor)) / 2;
+    const edge = (a, b) => a.target + (halfHeight - a.currentMa) * (b.target - a.target) / (b.currentMa - a.currentMa);
+    let left = null, right = null;
+    for (let i = index; i > 0; i--) {
+      if (valid[i - 1].currentMa <= halfHeight && valid[i].currentMa > halfHeight) { left = edge(valid[i - 1], valid[i]); break; }
+    }
+    for (let i = index; i < valid.length - 1; i++) {
+      if (valid[i + 1].currentMa <= halfHeight && valid[i].currentMa > halfHeight) { right = edge(valid[i], valid[i + 1]); break; }
+    }
+    if (left !== null && right !== null) widthHz = right - left;
+  }
+  // One local search. Use the measured width to tighten
+  // the bracket; do not rescan the entire peak width on each refinement.
+  if (Number.isFinite(candidate.widthHz)) widthHz = candidate.widthHz;
+  // With at least 7 points, this bracket guarantees first fine spacing is
+  // <= half the coarse pitch. No absolute span floor that widens small grids.
+  const span = Math.max(coarseStep, Math.min(coarseStep * 1.5, widthHz === null ? coarseStep * 1.5 : widthHz * 0.35));
+  const minFreq = Math.max(1000, Number(els.bodeStartFreqInput?.min) || 1000);
+  const maxFreq = Math.min(100000, Number(els.bodeStopFreqInput?.max) || 100000);
+  const start = Math.max(minFreq, candidate.frequencyHz - span);
+  const stop = Math.min(maxFreq, candidate.frequencyHz + span);
+  const resolutionHz = Math.max(0.5, Math.min(coarseStep / 10, widthHz === null ? coarseStep / 10 : widthHz / 200));
+  // Three stages shrink the bracket by (2/(N-1))^3. Choose enough samples
+  // per stage to meet the target under a single, stationary local peak model.
+  const stagePoints = Math.max(7, Math.min(11, 2 * Math.ceil(Math.cbrt((stop - start) / resolutionHz)) + 1));
+  const operatingWidth = maxFreq - minFreq;
+  const expansionStages = Math.ceil(Math.log2(Math.max(1, operatingWidth / (stop - start))));
+  const contractionStages = Math.ceil(Math.log(Math.max(1, operatingWidth / resolutionHz)) / Math.log((stagePoints - 1) / 2));
+  const predictedPoints = candidate.objective === 'phase_zero'
+    ? 2 * (expansionStages + 1) + Math.ceil(Math.log2(Math.max(1, operatingWidth / resolutionHz))) + 2
+    : (stagePoints + 2) * (expansionStages + contractionStages + 2);
+  const maxPoints = Math.min(65535, Math.max(3, predictedPoints));
+  const firstStepHz = (stop - start) / (stagePoints - 1);
+  const shrink = 2 / (stagePoints - 1);
+  const stageStepsHz = [firstStepHz, firstStepHz * shrink, firstStepHz * shrink * shrink];
+  return { start, stop, step: resolutionHz, widthHz, resolutionHz, maxPoints, stagePoints, sourceStepHz: coarseStep, stageStepsHz,
+    reason: `${candidate.objective === 'phase_zero' ? 'Expanding bracket and bisection' : `Dynamic stages of ${stagePoints} points; initial pitch ${firstStepHz.toFixed(3)} Hz; expand at an edge, narrow around an interior peak`}; ${maxPoints} measurements budgeted for expansion/contraction across the operating band; target bracket ${resolutionHz.toFixed(2)} Hz` };
+}
+
+function updateFinderPreview() {
+  if (!els.finderPlanText) return;
+  const candidate = bodeState.resonanceCandidate;
+  if (!candidate || bodeState.running) {
+    els.finderPlanText.textContent = bodeState.running ? 'Measurement in progress. No automatic repeat.' : 'A short measurement plan appears after the phase sweep.';
+    return;
+  }
+  const p = planFinderSweep(bodeState.results, candidate);
+  const count = p.maxPoints;
+  const pulseMs = Number(els.bodePulseOnInput?.value || 60);
+  const gapMs = Number(els.bodeRestGapInput?.value || 150);
+  const spacing = bodeState.finderObjective === 'phase_zero' ? 'bisection halves the bracket' : `coarse ${p.sourceStepHz.toFixed(3)} Hz → initial fine step ${p.stageStepsHz[0].toFixed(3)} Hz; later range expands or contracts from measured response`;
+  els.finderPlanText.textContent = `Up to ${count} points · ${p.start.toFixed(1)}–${p.stop.toFixed(1)} Hz · ${spacing} · target bracket ${p.resolutionHz.toFixed(2)} Hz · maximum ON ${(count * pulseMs / 1000).toFixed(2)} s · elapsed up to ~${(count * (pulseMs + gapMs + 5) / 1000).toFixed(1)} s. No automatic repeat. Requires firmware v2.0.6; not a vial-safety limit.`;
+}
+
 function updateBodeCrossingsSummary() {
   const validPts = bodeState.results.filter(r => r.valid);
   if (validPts.length < 2) {
-    if (els.bodeSummaryBar) els.bodeSummaryBar.hidden = true;
-    bodeState.zeroCrossFreqHz = null;
-    bodeState.targetCrossFreqHz = null;
+    if (bodeState.activeSweep !== 'fine') {
+      if (els.bodeSummaryBar) els.bodeSummaryBar.hidden = true;
+      bodeState.zeroCrossFreqHz = null;
+      bodeState.targetCrossFreqHz = null;
+    }
+    bodeState.resonanceCandidate = null;
+    if (bodeState.activeSweep !== 'fine' && els.bodeResonanceCandidateText) els.bodeResonanceCandidateText.textContent = 'Insufficient valid sweep points';
+    refreshBodeChartData();
     return;
   }
 
@@ -1873,7 +2337,23 @@ function updateBodeCrossingsSummary() {
     targetCross = best.target;
   }
 
-  bodeState.zeroCrossFreqHz = zeroCross;
+  bodeState.resonanceCandidate = detectBodeResonanceCandidate(validPts, zeroCrossings);
+  if (els.finderMeasurement) {
+    const c = bodeState.resonanceCandidate;
+    els.finderMeasurement.textContent = c
+      ? `${c.objective === 'phase_zero' ? 'Interpolated rising phase crossing' : c.ambiguous ? 'Tentative current-response candidate' : 'Current response peak'}: ${c.frequencyHz.toFixed(2)} Hz · ${c.currentMa.toFixed(1)} mA pk · PWM-current phase ${c.phaseDeg.toFixed(2)}° (${c.phaseNs.toFixed(1)} ns). Mechanical resonance: unverified.`
+      : bodeState.finderRun?.adaptive && bodeState.running ? 'Search is locating a bracket; no interior result established yet.'
+      : 'No supported response found for the selected objective in this range.';
+  }
+  if (bodeState.activeSweep === 'fine') { refreshBodeChartData(); updateFinderPreview(); return; }
+  bodeState.zeroCrossFreqHz = bodeState.finderObjective === 'phase_zero' ? bodeState.resonanceCandidate?.frequencyHz ?? null : zeroCross;
+  bodeState.coarseCandidate = bodeState.resonanceCandidate;
+  if (els.trueResonanceFinderBtn) els.trueResonanceFinderBtn.disabled = !state.connected || bodeState.running || !bodeState.resonanceCandidate;
+  if (els.trueResonanceFinderStatus && bodeState.finderBaselineHz === null) {
+    els.trueResonanceFinderStatus.textContent = bodeState.resonanceCandidate
+      ? `${bodeState.finderObjective === 'phase_zero' ? 'Phase zero' : 'Current peak'} ${bodeState.resonanceCandidate.frequencyHz.toFixed(1)} Hz; ready for refinement`
+      : 'No supported response found for the selected objective';
+  }
   bodeState.targetCrossFreqHz = targetCross;
 
   if (els.bodeSummaryBar) els.bodeSummaryBar.hidden = false;
@@ -1888,6 +2368,13 @@ function updateBodeCrossingsSummary() {
       els.bodeZeroCrossText.textContent = 'Not crossed in range';
     }
   }
+  if (els.bodeResonanceCandidateText) {
+    const c = bodeState.resonanceCandidate;
+    els.bodeResonanceCandidateText.textContent = c
+      ? `${c.frequencyHz.toFixed(1)} Hz · ${c.currentMa.toFixed(1)} mA pk · ${c.phaseDeg.toFixed(2)}°${c.distanceHz == null ? '' : `; phase zero ${c.phaseCrossingHz.toFixed(1)} Hz (Δ${c.distanceHz.toFixed(1)} Hz)`}`
+      : 'No supported response in this range';
+  }
+  refreshBodeChartData();
   if (els.bodeTargetCrossText) {
     els.bodeTargetCrossText.textContent = targetCross !== null
       ? `${targetCross.toFixed(1)} Hz (Target: ${fmt(targetPhaseNs, 0)} ns)`
@@ -1896,11 +2383,42 @@ function updateBodeCrossingsSummary() {
   if (els.bodeApplyCenterBtn) {
     els.bodeApplyCenterBtn.hidden = targetCross === null;
   }
+  updateFinderPreview();
+}
+
+async function runTrueResonanceFinder() {
+  const candidate = bodeState.resonanceCandidate;
+  if (!candidate || bodeState.running || !state.connected) return;
+  bodeState.finderBaselineHz = candidate.frequencyHz;
+  bodeState.finderBaselineStepHz = candidate.stepHz;
+  if (els.trueResonanceFinderStatus) els.trueResonanceFinderStatus.textContent = 'Fine sweep in progress…';
+  const plan = planFinderSweep(bodeState.results, candidate);
+  const { start, stop, step } = plan;
+  const plannedPoints = plan.maxPoints;
+  bodeState.finderRun = { objective: bodeState.finderObjective, seriesId: bodeState.finderSeriesId, stage: bodeState.finderStage, initialHz: candidate.frequencyHz, startHz: start, stopHz: stop, stepHz: plan.resolutionHz, peakWidthHz: plan.widthHz, stepSelection: plan.reason,
+    adaptive: true, stagePoints: plan.stagePoints, resolutionHz: plan.resolutionHz, plannedPoints, plannedOnMs: plannedPoints * Number(els.bodePulseOnInput?.value || 60) };
+  bodeState.fineStageSize = plan.stagePoints;
+  if (els.trueResonanceFinderStatus) els.trueResonanceFinderStatus.textContent = `Pass ${bodeState.finderStage} · adaptive frequencies · target bracket ${plan.resolutionHz.toFixed(2)} Hz`;
+  els.bodeStartFreqInput.value = start.toFixed(2);
+  els.bodeStopFreqInput.value = stop.toFixed(2);
+  els.bodeStepFreqInput.value = step.toFixed(2);
+  log('info', `[Response Finder] Adaptive fine sweep ${start.toFixed(2)} → ${stop.toFixed(2)} Hz, step ${step.toFixed(2)} Hz. ${plan.reason}.`);
+  await startBodeSweep();
+}
+
+function beginTrueResonanceFinder() {
+  if (!bodeState.resonanceCandidate || bodeState.running) return;
+  bodeState.finderStage = finderHistory.filter(r => r.seriesId === bodeState.finderSeriesId).length + 1;
+  bodeState.finderStablePasses = 0;
+  bodeState.finderTrackHz = bodeState.resonanceCandidate.frequencyHz;
+  bodeState.finderLastStepHz = bodeState.resonanceCandidate.stepHz;
+  void runTrueResonanceFinder();
 }
 
 function renderBodeTableRow(item) {
-  if (!els.bodeTableBody) return;
-  const emptyRow = els.bodeTableBody.querySelector?.('.cal-empty-row');
+  const tableBody = bodeState.activeSweep === 'fine' ? els.fineBodeTableBody : els.bodeTableBody;
+  if (!tableBody) return;
+  const emptyRow = tableBody.querySelector?.('.cal-empty-row');
   if (emptyRow && typeof emptyRow.remove === 'function') emptyRow.remove();
 
   const tr = document.createElement('tr');
@@ -1915,6 +2433,7 @@ function renderBodeTableRow(item) {
 
   tr.innerHTML = `
     <td>${item.step}</td>
+    ${bodeState.activeSweep === 'fine' ? `<td>${item.refinementStage ?? '—'} / ${item.pointRole === 2 ? 'REF before' : item.pointRole === 3 ? 'REF after' : 'scan'}</td>` : ''}
     <td class="mono">${fmt(item.target, 2)}</td>
     <td class="mono">${fmt(item.measured, 2)}</td>
     <td class="mono">${item.valid ? `${degSign}${fmt(item.phaseDeg, 2)}°` : '—'}</td>
@@ -1923,9 +2442,9 @@ function renderBodeTableRow(item) {
     <td class="mono">${item.samples}</td>
     <td class="mono ${statusClass}">${statusText}</td>
   `;
-  els.bodeTableBody.appendChild(tr);
-  if (els.bodeTableBody.parentElement) {
-    els.bodeTableBody.parentElement.scrollTop = els.bodeTableBody.parentElement.scrollHeight;
+  tableBody.appendChild(tr);
+  if (tableBody.parentElement) {
+    tableBody.parentElement.scrollTop = tableBody.parentElement.scrollHeight;
   }
 }
 
@@ -1964,18 +2483,41 @@ async function startBodeSweep() {
   }
 
   bodeState.running = true;
+  bodeState.activeSweep = bodeState.finderRun ? 'fine' : 'phase';
+  if (!bodeState.finderRun) {
+    clearFinderHistory();
+    bodeState.finderSeriesId = new Date().toISOString();
+    bodeState.finderStage = 0; bodeState.finderStablePasses = 0; bodeState.finderTrackHz = null; bodeState.finderLastStepHz = null;
+    if (els.trueResonanceFinderStatus) els.trueResonanceFinderStatus.textContent = 'Wide sweep in progress…';
+    bodeState.coarseResults = [];
+    bodeState.coarseCandidate = null;
+    bodeState.coarseSweep = { startFreq, stopFreq, stepFreq, pulseOnMs, restGapMs, completed:false,
+      id: new Date().toISOString(), configuration: { ...state.config },
+      matching: typeof CapacitorMatchingUI !== 'undefined' ? CapacitorMatchingUI.acquisitionMetadata() : null };
+    bodeState.fineResults = [];
+    bodeState.fineSweep = null;
+    if (els.bodeTableBody) els.bodeTableBody.innerHTML = '';
+    if (els.fineBodeTableBody) els.fineBodeTableBody.innerHTML = '<tr class="cal-empty-row"><td colspan="9">No fine sweep yet.</td></tr>';
+    if (els.bodeSummaryBar) els.bodeSummaryBar.hidden = true;
+  } else {
+    bodeState.fineResults = [];
+    bodeState.fineSweep = { ...bodeState.finderRun, pulseOnMs, restGapMs, startedAt: new Date().toISOString(), status: 'Running',
+      firmware: state.config?.FirmwareVersion ?? 'unknown', refCompEnabled: state.config?.RefCompEnabled ?? null,
+      refResistanceOhms: state.config?.RefResistanceOhms ?? null, refCapacitanceNf: state.config?.RefCapacitanceNf ?? null };
+    if (els.fineBodeTableBody) els.fineBodeTableBody.innerHTML = '';
+  }
+  if (els.trueResonanceFinderBtn) els.trueResonanceFinderBtn.disabled = true;
   bodeState.results = [];
+  bodeState.resonanceCandidate = null;
   bodeState.selectedPoint = null;
   bodeState.pulseOnMs = pulseOnMs;
   bodeState.restGapMs = restGapMs;
 
-  if (els.bodeTableBody) els.bodeTableBody.innerHTML = '';
   if (els.bodeSelectedPointBar) els.bodeSelectedPointBar.hidden = true;
   if (els.bodeProgressWrapper) els.bodeProgressWrapper.hidden = false;
   if (els.bodeProgressFill && els.bodeProgressFill.style) els.bodeProgressFill.style.width = '0%';
   if (els.bodeProgressText) els.bodeProgressText.textContent = 'Starting sweep…';
   if (els.bodeLiveStats) els.bodeLiveStats.textContent = 'Freq: — | Phase: — | Samples: —';
-  if (els.bodeSummaryBar) els.bodeSummaryBar.hidden = true;
   if (els.startBodeBtn) els.startBodeBtn.hidden = true;
   if (els.stopBodeBtn) {
     els.stopBodeBtn.hidden = false;
@@ -1991,9 +2533,19 @@ async function startBodeSweep() {
 
   log('info', `[Bode] Starting firmware phase response sweep: ${startFreq} → ${stopFreq} Hz (step: ${stepFreq} Hz, pulse: ${pulseOnMs} ms, gap: ${restGapMs} ms)`);
   try {
-    await call('StartBodeSweep', startFreq, stopFreq, stepFreq, pulseOnMs, restGapMs);
+    const token = await connection.invoke('PrepareSweep', bodeState.activeSweep === 'fine');
+    if (typeof token !== 'string' || !token) throw new Error('Server did not authorize a single sweep. Reload DAQ.');
+    if (bodeState.finderRun?.adaptive) {
+      await connection.invoke('StartAdaptiveSweep', startFreq, stopFreq, bodeState.finderRun.resolutionHz,
+        pulseOnMs, restGapMs, bodeState.finderObjective, bodeState.finderRun.plannedPoints, bodeState.finderRun.stagePoints, token);
+    } else await connection.invoke('StartBodeSweep', startFreq, stopFreq, stepFreq, pulseOnMs, restGapMs, token);
   } catch (err) {
     bodeState.running = false;
+    recordFinderRun('Could not start');
+    if (bodeState.finderBaselineHz !== null && els.trueResonanceFinderStatus) els.trueResonanceFinderStatus.textContent = 'Fine sweep could not start';
+    bodeState.finderBaselineHz = null;
+    bodeState.finderBaselineStepHz = null;
+    bodeState.finderStage = 0; bodeState.finderStablePasses = 0; bodeState.finderTrackHz = null; bodeState.finderLastStepHz = null;
     setBodeInputsDisabled(false);
     if (els.startBodeBtn) els.startBodeBtn.hidden = false;
     if (els.stopBodeBtn) els.stopBodeBtn.hidden = true;
@@ -2021,17 +2573,36 @@ function onBodeSweepPoint(pt) {
   const phaseNs = pt.PhaseDiffNs ?? pt.phaseDiffNs ?? 0;
   const phaseDeg = pt.PhaseDegrees ?? pt.phaseDegrees ?? 0;
   const currentMa = pt.CurrentMagnitude_mA ?? pt.currentMagnitude_mA ?? 0;
+  if (bodeState.finderRun?.adaptive) {
+    bodeState.finderRun.finalBracketHz = pt.AdaptiveBracketHz ?? pt.adaptiveBracketHz ?? null;
+    bodeState.finderRun.adaptiveStatus = pt.AdaptiveStatus ?? pt.adaptiveStatus ?? 0;
+    if (st !== 2 && (pt.PointRole ?? pt.pointRole) === 3) {
+      bodeState.finderRun.referenceCurrentChangePct = pt.ReferenceCurrentChangePct ?? pt.referenceCurrentChangePct ?? null;
+      bodeState.finderRun.referencePhaseChangeDeg = pt.ReferencePhaseChangeDeg ?? pt.referencePhaseChangeDeg ?? null;
+      bodeState.finderRun.variationCurrentMa = pt.VariationCurrent_mA ?? pt.variationCurrent_mA ?? null;
+    }
+    const role = pt.PointRole ?? pt.pointRole ?? 0;
+    const stage = pt.RefinementStage ?? pt.refinementStage ?? '?';
+    if (stepIndex > 0) log('info', `[Adaptive refinement] stage ${stage}, ${role === 2 ? 'reference before' : role === 3 ? 'reference after' : 'scan'}, point ${stepIndex}/${totalSteps}: ${targetFreq.toFixed(2)} Hz; ${currentMa.toFixed(1)} mA; phase ${phaseDeg.toFixed(2)} deg; remaining bracket ${bodeState.finderRun.finalBracketHz ?? 'unknown'} Hz.`);
+    if (role === 3 && st !== 2) log('info', `[Stage reference] current change ${bodeState.finderRun.referenceCurrentChangePct?.toFixed(3) ?? '?'}%; phase change ${bodeState.finderRun.referencePhaseChangeDeg?.toFixed(3) ?? '?'} deg; residual variation ${bodeState.finderRun.variationCurrentMa?.toFixed(3) ?? '?'} mA; status ${bodeState.finderRun.adaptiveStatus}.`);
+  }
 
   // State 2 = ABORTED frame without a new measurement sample
   if (st === 2) {
+    recordFinderRun(bodeState.finderRun?.adaptiveStatus === 7 ? 'Frequency boundary' : 'Aborted');
+    if (bodeState.finderBaselineHz !== null && els.trueResonanceFinderStatus) els.trueResonanceFinderStatus.textContent = 'Fine sweep aborted';
+    bodeState.finderBaselineHz = null;
+    bodeState.finderBaselineStepHz = null;
+    bodeState.finderStage = 0; bodeState.finderStablePasses = 0; bodeState.finderTrackHz = null; bodeState.finderLastStepHz = null;
     bodeState.running = false;
     setBodeInputsDisabled(false);
+    updateFineExportButtons();
     if (els.startBodeBtn) {
       els.startBodeBtn.hidden = false;
       els.startBodeBtn.disabled = !state.connected;
     }
     if (els.stopBodeBtn) els.stopBodeBtn.hidden = true;
-    const hasPts = bodeState.results.length > 0;
+    const hasPts = bodeState.coarseResults.length > 0;
     if (els.copyBodeImgBtn) els.copyBodeImgBtn.disabled = !hasPts;
     if (els.downloadBodeImgBtn) els.downloadBodeImgBtn.disabled = !hasPts;
     if (els.downloadBodeCsvBtn) els.downloadBodeCsvBtn.disabled = !hasPts;
@@ -2050,6 +2621,13 @@ function onBodeSweepPoint(pt) {
       phaseDeg: phaseDeg,
       phaseNs: phaseNs,
       currentMa: currentMa,
+      refinementStage: pt.RefinementStage ?? pt.refinementStage ?? null,
+      pointRole: pt.PointRole ?? pt.pointRole ?? 0,
+      referenceCurrentChangePct: pt.ReferenceCurrentChangePct ?? pt.referenceCurrentChangePct ?? null,
+      referencePhaseChangeDeg: pt.ReferencePhaseChangeDeg ?? pt.referencePhaseChangeDeg ?? null,
+      variationCurrentMa: pt.VariationCurrent_mA ?? pt.variationCurrent_mA ?? null,
+      candidateFrequency: pt.AdaptiveCandidateHz ?? pt.adaptiveCandidateHz ?? null,
+      adaptiveStatus: pt.AdaptiveStatus ?? pt.adaptiveStatus ?? 0,
       samples: samples,
       valid: valid,
       pulseOnMs: bodeState.pulseOnMs,
@@ -2057,11 +2635,13 @@ function onBodeSweepPoint(pt) {
       timestamp: new Date().toISOString(),
     };
     bodeState.results.push(item);
+    if (bodeState.activeSweep === 'fine') bodeState.fineResults.push(item);
+    else bodeState.coarseResults.push(item);
     renderBodeTableRow(item);
     refreshBodeChartData();
     updateBodeCrossingsSummary();
 
-    const pct = Math.min(100, Math.round((stepIndex / totalSteps) * 100));
+    const pct = st === 0 ? 100 : Math.min(100, Math.round((stepIndex / totalSteps) * 100));
     if (els.bodeProgressWrapper) els.bodeProgressWrapper.hidden = false;
     if (els.bodeProgressFill && els.bodeProgressFill.style) {
       els.bodeProgressFill.style.width = `${pct}%`;
@@ -2080,19 +2660,39 @@ function onBodeSweepPoint(pt) {
 
   if (st === 0) {
     // Sweep completed
+    if (bodeState.activeSweep === 'phase' && bodeState.coarseSweep) {
+      bodeState.coarseSweep.completed = true;
+      bodeState.coarseSweep.endConfiguration = { ...state.config };
+    }
     bodeState.running = false;
+    updateFineExportButtons();
     setBodeInputsDisabled(false);
     if (els.startBodeBtn) {
       els.startBodeBtn.hidden = false;
       els.startBodeBtn.disabled = !state.connected;
     }
     if (els.stopBodeBtn) els.stopBodeBtn.hidden = true;
-    const hasPts = bodeState.results.length > 0;
+    const hasPts = bodeState.coarseResults.length > 0;
     if (els.copyBodeImgBtn) els.copyBodeImgBtn.disabled = !hasPts;
     if (els.downloadBodeImgBtn) els.downloadBodeImgBtn.disabled = !hasPts;
     if (els.downloadBodeCsvBtn) els.downloadBodeCsvBtn.disabled = !hasPts;
     if (els.clearBodeBtn) els.clearBodeBtn.disabled = !hasPts;
     setBodeBadge('complete');
+    if (els.trueResonanceFinderBtn) els.trueResonanceFinderBtn.disabled = !state.connected || !bodeState.resonanceCandidate;
+    if (bodeState.finderBaselineHz !== null) {
+      const candidate = bodeState.resonanceCandidate;
+      const stageStatus = bodeState.finderRun?.adaptive
+        ? ({2:'Bracket resolved',3:'Budget reached',5:'Noise limited',6:'Reference changed',7:'Frequency boundary'}[bodeState.finderRun.adaptiveStatus] || 'Inconclusive')
+        : !candidate ? 'Inconclusive' : candidate.ambiguous ? 'Ambiguous' : 'Measured once';
+      const entry = recordFinderRun(stageStatus, candidate);
+      if (els.trueResonanceFinderStatus) els.trueResonanceFinderStatus.textContent = candidate
+        ? `Pass ${entry.stage} · ${candidate.frequencyHz.toFixed(1)} Hz · ${entry.status} · stopped`
+        : `${entry.status}: no supported interior response established`;
+      bodeState.finderBaselineHz = null;
+      bodeState.finderBaselineStepHz = null;
+      bodeState.finderStage = 0; bodeState.finderStablePasses = 0; bodeState.finderTrackHz = null; bodeState.finderLastStepHz = null;
+    }
+    updateFinderPreview();
     log('ok', `[Bode] Phase response sweep completed (${bodeState.results.length} points).`);
   }
 }
@@ -2100,12 +2700,27 @@ function onBodeSweepPoint(pt) {
 function clearBodeResults() {
   if (bodeState.running) return;
   bodeState.results = [];
+  bodeState.activeSweep = 'phase';
+  bodeState.coarseResults = [];
+  bodeState.fineResults = [];
+  bodeState.fineSweep = null;
+  bodeState.coarseCandidate = null;
+  bodeState.coarseSweep = null;
+  if (els.finderMeasurement) els.finderMeasurement.textContent = 'No response measured yet.';
+  if (els.finderPlanText) els.finderPlanText.textContent = 'A short measurement plan appears after the phase sweep.';
   bodeState.selectedPoint = null;
   bodeState.zeroCrossFreqHz = null;
   bodeState.targetCrossFreqHz = null;
+  bodeState.resonanceCandidate = null;
+  bodeState.finderBaselineHz = null;
+  bodeState.finderBaselineStepHz = null;
+  bodeState.finderStage = 0; bodeState.finderStablePasses = 0; bodeState.finderTrackHz = null; bodeState.finderLastStepHz = null;
+  if (els.trueResonanceFinderBtn) els.trueResonanceFinderBtn.disabled = true;
+  if (els.trueResonanceFinderStatus) els.trueResonanceFinderStatus.textContent = 'Waiting for initial sweep candidate';
   if (els.bodeTableBody) {
     els.bodeTableBody.innerHTML = '<tr class="cal-empty-row"><td colspan="7">No phase response data yet. Configure parameters and click "Start Phase Sweep".</td></tr>';
   }
+  if (els.fineBodeTableBody) els.fineBodeTableBody.innerHTML = '<tr class="cal-empty-row"><td colspan="9">No fine sweep yet.</td></tr>';
   if (els.bodeProgressWrapper) els.bodeProgressWrapper.hidden = true;
   if (els.bodeProgressFill && els.bodeProgressFill.style) els.bodeProgressFill.style.width = '0%';
   if (els.bodeSummaryBar) els.bodeSummaryBar.hidden = true;
@@ -2117,6 +2732,101 @@ function clearBodeResults() {
   refreshBodeChartData();
   setBodeBadge('idle');
   log('info', '[Bode] Phase response results cleared');
+}
+
+function updateFineExportButtons() {
+  const disabled = bodeState.running || bodeState.fineResults.length === 0;
+  if (els.downloadFineCsvBtn) els.downloadFineCsvBtn.disabled = disabled;
+  if (els.downloadFinePngBtn) els.downloadFinePngBtn.disabled = disabled;
+}
+
+function buildFineSweepCsv() {
+  const sweep = bodeState.fineSweep || {};
+  const quote = value => `"${String(value ?? '').replace(/"/g, '""')}"`;
+  const number = (value, digits) => Number.isFinite(value) ? value.toFixed(digits) : '';
+  const phaseZero = sweep.objective === 'phase_zero';
+  const size = sweep.stagePoints || bodeState.fineStageSize;
+  const rows = [
+    '# DPLL Fine Sweep Report — all points in measurement order',
+    `# Export UTC: ${new Date().toISOString()}`,
+    `# Started UTC: ${sweep.startedAt ?? ''}; finished UTC: ${sweep.time ?? ''}; status: ${sweep.status ?? 'unknown'}`,
+    `# Firmware: ${sweep.firmware ?? 'unknown'}; objective: ${sweep.objective ?? 'unknown'}`,
+    `# Initial range: ${sweep.startHz ?? ''}–${sweep.stopHz ?? ''} Hz; target bracket: ${sweep.resolutionHz ?? ''} Hz; final bracket: ${sweep.finalBracketHz ?? ''} Hz`,
+    `# Pulse ON: ${sweep.pulseOnMs ?? ''} ms; rest gap: ${sweep.restGapMs ?? ''} ms; planned points: ${sweep.plannedPoints ?? ''}; recorded points: ${bodeState.fineResults.length}`,
+    `# Reference RC: enabled=${sweep.refCompEnabled ?? 'unknown'}; R=${sweep.refResistanceOhms ?? ''} ohm; C=${sweep.refCapacitanceNf ?? ''} nF`,
+    '# Current is raw fundamental peak amplitude. Normalized current uses the two stage references and a linear gain-change estimate by sample position.',
+    '# Quality rules: prominence > 3 x residual MAD variation; reference current change <= max(1%, 3 x variation/reference); phase change <= max(0.5 deg, local phase slope x target bracket). These are software thresholds, not calibrated uncertainty.',
+    '# Adaptive status: 0=uniform; 1=searching; 2=bracket resolved; 3=budget reached; 4=invalid; 5=noise limited; 6=reference changed; 7=frequency boundary.',
+    '# Phase is corrected PWM-reference minus current; mechanical resonance unverified.',
+    ['Point', 'Stage', 'Point_In_Stage', 'Target_Frequency_Hz', 'Measured_Frequency_Hz', 'Phase_Degrees', 'Phase_Ns', 'Current_Peak_mA', 'Accepted_Samples', 'Valid', 'Pulse_On_ms', 'Rest_Gap_ms', 'Timestamp_UTC', 'Point_Role', 'Reference_Current_Change_pct', 'Reference_Phase_Change_deg', 'Residual_Variation_mA', 'Normalized_Current_mA', 'Adaptive_Status', 'Candidate_Frequency_Hz'].join(','),
+  ];
+  const counters = new Map();
+  bodeState.fineResults.forEach((r, i) => {
+    const stage = r.refinementStage || Math.floor(i / size) + 1;
+    const scan = !r.pointRole || r.pointRole === 1;
+    const inStage = scan ? (counters.get(stage) || 0) + 1 : '';
+    if (scan) counters.set(stage, inStage);
+    const refs = bodeState.fineResults.filter(p => p.refinementStage === stage);
+    const before = refs.find(p => p.pointRole === 2), after = refs.find(p => p.pointRole === 3);
+    const fraction = scan ? inStage / (size + 1) : 0;
+    const normalized = scan && before?.currentMa > 0 && after?.currentMa > 0
+      ? r.currentMa * before.currentMa / (before.currentMa + fraction * (after.currentMa - before.currentMa)) : null;
+    rows.push([
+    i + 1, phaseZero ? '' : stage, phaseZero ? i + 1 : inStage,
+    number(r.target, 4), number(r.measured, 4), number(r.phaseDeg, 4), number(r.phaseNs, 2),
+    number(r.currentMa, 3), r.samples, r.valid ? 1 : 0, r.pulseOnMs, r.restGapMs, r.timestamp,
+    r.pointRole === 2 ? 'reference_before' : r.pointRole === 3 ? 'reference_after' : 'scan',
+    r.pointRole === 3 ? number(r.referenceCurrentChangePct, 4) : '',
+    r.pointRole === 3 ? number(r.referencePhaseChangeDeg, 4) : '',
+    r.pointRole === 3 ? number(r.variationCurrentMa, 4) : '', number(normalized, 4),
+    r.adaptiveStatus ?? '', number(r.candidateFrequency, 4),
+  ].map(quote).join(',')); });
+  return rows.join('\r\n');
+}
+
+function onDownloadFineCsv() {
+  if (bodeState.running || !bodeState.fineResults.length) return;
+  const url = URL.createObjectURL(new Blob([buildFineSweepCsv()], { type: 'text/csv;charset=utf-8;' }));
+  const a = document.createElement('a'); a.href = url;
+  a.download = `fine_sweep_${new Date().toISOString().replace(/[:.]/g, '-')}.csv`;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  log('ok', `[Fine] CSV exported: ${bodeState.fineResults.length} points, all stages.`);
+}
+
+function buildFinePlotSnapshotDataUrl() {
+  if (!state.charts?.fineBode) throw new Error('Fine chart unavailable');
+  const option = state.charts.fineBode.getOption();
+  const sweep = bodeState.fineSweep || {};
+  const legendData = (option.series || []).map(s => s.name);
+  const legendHeight = Math.max(24, Math.ceil(legendData.length / 7) * 22);
+  const container = document.createElement('div');
+  Object.assign(container.style, { position: 'fixed', left: '-20000px', width: '1400px', height: `${610 + legendHeight}px` });
+  document.body.appendChild(container);
+  let ec;
+  try {
+    ec = echarts.init(container, null, { renderer: 'canvas' });
+    ec.setOption({ ...option, animation: false,
+      title: { text: `Fine sweep · ${sweep.objective ?? 'response'} · ${sweep.status ?? 'unknown'}`,
+        subtext: `${bodeState.fineResults.length} points · pulse ${sweep.pulseOnMs ?? ''} ms · rest ${sweep.restGapMs ?? ''} ms · ${bodeState.unit} · ${sweep.startedAt ?? ''}`,
+        left: 24, top: 12, textStyle: { color: '#e6edf5', fontSize: 20 }, subtextStyle: { color: '#94a3b8' } },
+      legend: { ...(option.legend?.[0] || {}), type: 'plain', left: 24, right: 24, top: 78,
+        data: legendData, selected: Object.fromEntries(legendData.map(name => [name, true])),
+        textStyle: { color: '#cbd5e1', fontSize: 11 } },
+      grid: { ...(option.grid?.[0] || {}), top: 90 + legendHeight },
+    }, true);
+    return ec.getDataURL({ type: 'png', pixelRatio: 2, backgroundColor: '#121822' });
+  } finally { ec?.dispose(); container.remove(); }
+}
+
+function onDownloadFinePng() {
+  if (bodeState.running || !bodeState.fineResults.length) return;
+  try {
+    const a = document.createElement('a'); a.href = buildFinePlotSnapshotDataUrl();
+    a.download = `fine_sweep_${bodeState.unit}_${new Date().toISOString().replace(/[:.]/g, '-')}.png`;
+    document.body.appendChild(a); a.click(); a.remove();
+    log('ok', '[Fine] PNG exported with all stages and full legend.');
+  } catch (err) { log('error', `[Fine] PNG export failed: ${err.message || err}`); }
 }
 
 async function buildBodePlotSnapshotDataUrl() {
@@ -2158,9 +2868,9 @@ async function buildBodePlotSnapshotDataUrl() {
       ctx.fillText(`Bode Phase Response — REF vs ZCD (${unitStr})`, 28, 40);
 
       // Subtitle metadata
-      const startF = els.bodeStartFreqInput?.value || '';
-      const stopF = els.bodeStopFreqInput?.value || '';
-      const stepF = els.bodeStepFreqInput?.value || '';
+      const startF = bodeState.coarseSweep?.startFreq ?? '';
+      const stopF = bodeState.coarseSweep?.stopFreq ?? '';
+      const stepF = bodeState.coarseSweep?.stepFreq ?? '';
       const zeroStr = bodeState.zeroCrossFreqHz !== null ? `${bodeState.zeroCrossFreqHz.toFixed(1)} Hz` : 'N/A';
       const tgtStr = bodeState.targetCrossFreqHz !== null ? `${bodeState.targetCrossFreqHz.toFixed(1)} Hz` : 'N/A';
       ctx.fillStyle = '#8b9bb0';
@@ -2203,7 +2913,7 @@ function dataUrlToBlob(dataUrl) {
 }
 
 async function onCopyBodePlotImage() {
-  if (bodeState.results.length === 0) {
+  if (bodeState.coarseResults.length === 0) {
     log('warn', 'No Bode plot data to copy');
     return;
   }
@@ -2228,7 +2938,7 @@ async function onCopyBodePlotImage() {
 }
 
 async function onDownloadBodePlotImage() {
-  if (bodeState.results.length === 0) {
+  if (bodeState.coarseResults.length === 0) {
     log('warn', 'No Bode plot data to export');
     return;
   }
@@ -2253,27 +2963,41 @@ async function onDownloadBodePlotImage() {
 }
 
 function onDownloadBodeCsv() {
-  if (bodeState.results.length === 0) {
+  if (bodeState.coarseResults.length === 0) {
     log('warn', 'No Bode sweep results to export');
     return;
   }
   const now = new Date();
   const timestampStr = now.toISOString().replace(/[:.]/g, '-').slice(0, 19);
   const filename = `bode_phase_response_${timestampStr}.csv`;
+  const capturedConfig = bodeState.coarseSweep?.configuration || state.config;
+  let matchingMetadata = null;
+  let matchingMetadataIssue = '';
+  if (!bodeState.running && bodeState.coarseSweep?.completed && bodeState.coarseSweep.matching) {
+    try {
+      const { points, ...metadata } = getCapacitorMatchingSweep();
+      matchingMetadata = metadata;
+    } catch (error) { matchingMetadataIssue = error.message; }
+  }
 
   const lines = [
     `# DPLL Ultrasonic Phase Response (Bode Plot) Report`,
+    `# Reference RC: enabled=${capturedConfig?.RefCompEnabled ?? 'unsupported'}; R=${capturedConfig?.RefResistanceOhms ?? 'N/A'} ohm; C=${capturedConfig?.RefCapacitanceNf ?? 'N/A'} nF; phase correction=+atan(2*pi*f*R*C)`,
+    `# Capacitor identification metadata: ${JSON.stringify(matchingMetadata)}`,
+    `# Capacitor identification issue: ${JSON.stringify(matchingMetadataIssue)}`,
     `# Export Date: ${now.toISOString()}`,
     `# Generator Source: ${getGeneratorSourceName()}`,
-    `# Sweep Range: ${els.bodeStartFreqInput?.value || ''} Hz - ${els.bodeStopFreqInput?.value || ''} Hz (Step: ${els.bodeStepFreqInput?.value || ''} Hz)`,
-    `# Pulse ON Duration: ${bodeState.pulseOnMs} ms | Step Rest Gap: ${bodeState.restGapMs} ms`,
-    `# 0-Deg Resonance Crossing: ${bodeState.zeroCrossFreqHz !== null ? bodeState.zeroCrossFreqHz.toFixed(2) + ' Hz' : 'N/A'}`,
+    `# Sweep Range: ${bodeState.coarseSweep?.startFreq ?? ''} Hz - ${bodeState.coarseSweep?.stopFreq ?? ''} Hz (Step: ${bodeState.coarseSweep?.stepFreq ?? ''} Hz)`,
+    `# Pulse ON Duration: ${bodeState.coarseSweep?.pulseOnMs ?? ''} ms | Step Rest Gap: ${bodeState.coarseSweep?.restGapMs ?? ''} ms`,
+    `# PWM-current 0-Deg Crossing: ${bodeState.zeroCrossFreqHz !== null ? bodeState.zeroCrossFreqHz.toFixed(2) + ' Hz' : 'N/A'}`,
     `# Target Phase Crossing: ${bodeState.targetCrossFreqHz !== null ? bodeState.targetCrossFreqHz.toFixed(2) + ' Hz' : 'N/A'}`,
+    `# Tracking objective: ${bodeState.finderObjective}; mechanical resonance unverified`,
+    `# Selected electrical response: ${bodeState.coarseCandidate ? `${bodeState.coarseCandidate.frequencyHz.toFixed(2)} Hz; current=${bodeState.coarseCandidate.currentMa.toFixed(3)} mA; PWM_current_phase=${bodeState.coarseCandidate.phaseDeg.toFixed(4)} deg; phase_zero=${bodeState.coarseCandidate.phaseCrossingHz === null ? 'N/A' : bodeState.coarseCandidate.phaseCrossingHz.toFixed(2) + ' Hz'}; separation=${bodeState.coarseCandidate.distanceHz == null ? 'N/A' : bodeState.coarseCandidate.distanceHz.toFixed(2) + ' Hz'}` : 'N/A'}`,
     `# Current measurement: fundamental peak amplitude (mA)`,
-    `Step,Target_Frequency_Hz,Measured_Frequency_Hz,Phase_Degrees,Phase_Ns,Current_Peak_mA,Accepted_Samples,Valid,Pulse_On_ms,Rest_Gap_ms,Timestamp`,
+    `Step,Target_Frequency_Hz,Measured_Frequency_Hz,Phase_Degrees,Phase_Ns,Current_Peak_mA,Resonance_Candidate_Frequency_Hz,Resonance_Candidate,Accepted_Samples,Valid,Pulse_On_ms,Rest_Gap_ms,Timestamp`,
   ];
 
-  for (const r of bodeState.results) {
+  for (const r of bodeState.coarseResults) {
     lines.push([
       r.step,
       r.target.toFixed(2),
@@ -2281,6 +3005,8 @@ function onDownloadBodeCsv() {
       r.phaseDeg.toFixed(4),
       r.phaseNs.toFixed(2),
       Number.isFinite(r.currentMa) ? r.currentMa.toFixed(3) : '',
+      bodeState.coarseCandidate ? bodeState.coarseCandidate.frequencyHz.toFixed(2) : '',
+      bodeState.coarseCandidate && Math.abs(r.target - bodeState.coarseCandidate.frequencyHz) <= Math.max(bodeState.coarseCandidate.stepHz / 2, 0.25) ? 1 : 0,
       r.samples,
       r.valid ? 1 : 0,
       r.pulseOnMs,
@@ -2304,12 +3030,24 @@ function onDownloadBodeCsv() {
 }
 
 if (els.startBodeBtn) els.startBodeBtn.addEventListener('click', startBodeSweep);
+if (els.trueResonanceFinderBtn) els.trueResonanceFinderBtn.addEventListener('click', beginTrueResonanceFinder);
+if (els.finderObjectiveInput) els.finderObjectiveInput.addEventListener('change', () => {
+  if (bodeState.running) return;
+  bodeState.finderObjective = els.finderObjectiveInput.value === 'phase_zero' ? 'phase_zero' : 'current_peak';
+  state.charts?.fineBode?.setOption(makeBodeChartOption(bodeState.unit), true);
+  clearBodeResults();
+  clearFinderHistory();
+  if (els.trueResonanceFinderStatus) els.trueResonanceFinderStatus.textContent = 'Objective changed; start a new phase sweep';
+});
+if (els.finderHistoryExportBtn) els.finderHistoryExportBtn.addEventListener('click', downloadFinderHistory);
 if (els.stopBodeBtn) els.stopBodeBtn.addEventListener('click', stopBodeSweep);
 if (els.bodeUnitDegBtn) els.bodeUnitDegBtn.addEventListener('click', () => setBodeUnit('deg'));
 if (els.bodeUnitNsBtn) els.bodeUnitNsBtn.addEventListener('click', () => setBodeUnit('ns'));
 if (els.copyBodeImgBtn) els.copyBodeImgBtn.addEventListener('click', onCopyBodePlotImage);
 if (els.downloadBodeImgBtn) els.downloadBodeImgBtn.addEventListener('click', onDownloadBodePlotImage);
 if (els.downloadBodeCsvBtn) els.downloadBodeCsvBtn.addEventListener('click', onDownloadBodeCsv);
+if (els.downloadFineCsvBtn) els.downloadFineCsvBtn.addEventListener('click', onDownloadFineCsv);
+if (els.downloadFinePngBtn) els.downloadFinePngBtn.addEventListener('click', onDownloadFinePng);
 if (els.clearBodeBtn) els.clearBodeBtn.addEventListener('click', clearBodeResults);
 if (els.bodeApplyCenterBtn) {
   els.bodeApplyCenterBtn.addEventListener('click', () => {

@@ -1,0 +1,300 @@
+<!-- ======================= Live status ======================= -->
+    <section class="panel status-panel" data-view="monitor">
+      <div class="panel-head">
+        <h2>Live Status</h2>
+        <div class="lock-indicator" id="lockIndicator">
+          <span class="lock-ring"></span>
+          <span id="lockStateText">NO SIGNAL</span>
+        </div>
+      </div>
+      <div class="status-grid">
+        <div class="gauge">
+          <div class="gauge-label">Reference Frequency</div>
+          <div class="gauge-value mono" id="freqValue">—</div>
+          <div class="gauge-unit" id="freqUnit">Hz</div>
+        </div>
+        <div class="gauge">
+          <div class="gauge-label">Phase Error</div>
+          <div class="gauge-value mono" id="phaseValue">—</div>
+          <div class="gauge-unit" id="phaseUnit">ns</div>
+        </div>
+        <div class="gauge">
+          <div class="gauge-label">Transducer Current</div>
+          <div class="gauge-value mono" id="currentValue">—</div>
+          <div class="gauge-unit" id="currentUnit">mA pk</div>
+        </div>
+        <div class="gauge">
+          <div class="gauge-label">DAC Voltage</div>
+          <div class="gauge-value mono" id="dacValue">—</div>
+          <div class="gauge-unit" id="dacUnit">V</div>
+        </div>
+        <div class="gauge">
+          <div class="gauge-label">Loop Period</div>
+          <div class="gauge-value mono" id="loopValue">—</div>
+          <div class="gauge-unit" id="loopUnit">ms</div>
+        </div>
+      </div>
+      <div class="status-foot">
+        <span class="stale-flag" id="staleFlag" hidden>⚠ phase stale (ZCD absent — holding last valid value)</span>
+        <span class="manual-flag" id="manualFlag" hidden>⏸ manual mode — loop disengaged</span>
+      </div>
+    </section>
+
+    <!-- ======================= Charts ======================= -->
+    <section class="panel charts-panel" data-view="monitor">
+      <div class="panel-head">
+        <h2>Trends</h2>
+        <div class="chart-controls">
+          <span class="chip" id="sampleRateChip">0 Hz</span>
+          <button id="pauseBtn" class="btn btn-ghost">Pause</button>
+          <button id="clearBtn" class="btn btn-ghost">Clear</button>
+          <span class="log-chip" id="logChip" hidden></span>
+          <button id="startLogBtn" class="btn btn-success" disabled>Start logging</button>
+          <button id="stopLogBtn" class="btn btn-danger" hidden>Stop logging</button>
+        </div>
+      </div>
+      <div class="charts-grid">
+        <div class="chart-box">
+          <div class="chart-title">Frequency <span class="chart-unit">(Hz)</span></div>
+          <div id="freqChart" class="echart-canvas"></div>
+        </div>
+        <div class="chart-box">
+          <div class="chart-title">Phase Error <span class="chart-unit">(ns)</span></div>
+          <div id="phaseChart" class="echart-canvas"></div>
+        </div>
+        <div class="chart-box">
+          <div class="chart-title">DAC Voltage <span class="chart-unit">(V)</span></div>
+          <div id="dacChart" class="echart-canvas"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ======================= Control & config ======================= -->
+    <section class="panel control-panel" data-view="monitor">
+      <div class="panel-head">
+        <h2>Controller</h2>
+        <button id="refreshCfgBtn" class="btn btn-ghost" title="Re-read configuration from firmware">↻ Read config</button>
+      </div>
+
+      <div class="config-grid">
+        <div class="field field-wide">
+          <label>Firmware version / build</label>
+          <output id="firmwareVersion" class="mono">Unknown — waiting for GET_VERSION</output>
+          <small id="configReadbackStatus" class="hint">Waiting for a complete readback.</small>
+        </div>
+        <div class="field field-wide" id="sourceField">
+          <label for="generatorSourceInput">DPLL Generator Source</label>
+          <div style="display: flex; gap: 8px; align-items: center;">
+            <select id="generatorSourceInput" style="flex: 1;">
+              <option value="0">DAC (CD4046 External VCO)</option>
+              <option value="1">DDS (AD9833 - Retired, fallback to PWM)</option>
+              <option value="2" selected>PWM Dither (STM32 TIM1 PA8)</option>
+            </select>
+            <button type="button" id="sourceHardwareWarningBtn" class="btn btn-ghost" title="Inspect hardware connection requirements for this source" style="white-space: nowrap; font-size: 12px; padding: 6px 10px;">⚠️ Hardware Info</button>
+          </div>
+          <small id="sourceChangeHint" class="hint">Gain values belong to the active generator source.</small>
+        </div>
+        <div class="field field-wide">
+          <label for="phaseSourceInput">Phase Measurement Source</label>
+          <select id="phaseSourceInput" disabled>
+            <option value="">Unknown / unsupported</option>
+            <option value="0">ZCD Input Capture (PA0 REF / PA1 ZCD)</option>
+            <option value="1">Goertzel Dual ADC (PC4 current / PA7 drive ref)</option>
+          </select>
+          <small class="hint">Choose, then press Apply (RAM). Use Save to EEPROM only if firmware persists it.</small>
+        </div>
+        <div class="field field-wide">
+          <label for="trackingDirectionInput">Tracking direction</label>
+          <select id="trackingDirectionInput" disabled>
+            <option value="">Unknown / unsupported</option>
+            <option value="0">Normal — positive correction</option>
+            <option value="1">Inverted — negative correction</option>
+          </select>
+          <small class="hint">Choose from measured Δphase/Δoutput: positive slope → Normal; negative slope → Inverted. Verify the wired board near the working frequency; topology alone does not determine the sign.</small>
+          <small id="trackingDirectionStatus" class="hint">Active direction: unknown</small>
+        </div>
+        <div class="field">
+          <label for="referenceCaptureEdgeInput">REF capture edge</label>
+          <select id="referenceCaptureEdgeInput" disabled>
+            <option value="">Unknown / unsupported</option>
+            <option value="0">Rising</option>
+            <option value="1">Falling</option>
+            <option value="2" disabled>Both (readback only)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="zcdCaptureEdgeInput">ZCD capture edge</label>
+          <select id="zcdCaptureEdgeInput" disabled>
+            <option value="">Unknown / unsupported</option>
+            <option value="0">Rising</option>
+            <option value="1">Falling</option>
+            <option value="2" disabled>Both (readback only)</option>
+          </select>
+        </div>
+        <div class="field field-wide" id="ddsMcoClockField">
+          <label for="ddsMcoClockInput">DDS MCO Clock (PA8 MCLK · Resolution &amp; Stability)</label>
+          <select id="ddsMcoClockInput">
+            <option value="0">HSE 8 MHz (/1) — Res: 0.0298 Hz (Crystal, Low Jitter 125ns) [Default]</option>
+            <option value="1">HSE 4 MHz (/2) — Res: 0.0149 Hz (Crystal, 2x Finer Resolution)</option>
+            <option value="2">HSE 2 MHz (/4) — Res: 0.0075 Hz (Crystal, High Resolution)</option>
+            <option value="3">HSE 1.6 MHz (/5) — Res: 0.0060 Hz (Crystal, Ultra-Fine Resolution)</option>
+            <option value="4">HSI 16 MHz (/1) — Res: 0.0596 Hz (Internal RC, Fast Edge 62.5ns)</option>
+            <option value="5">HSI 8 MHz (/2) — Res: 0.0298 Hz (Internal RC Fallback)</option>
+            <option value="6">HSI 4 MHz (/4) — Res: 0.0149 Hz (Internal RC Fallback)</option>
+          </select>
+          <small id="ddsMcoClockHint" style="font-size: 11px; color: var(--accent); margin-top: 2px;">Resolution: ±0.029802 Hz · Crystal 8.0 MHz</small>
+        </div>
+        <div class="field" id="ddsCenterField">
+          <label for="ddsCenterInput">DDS Center <span class="unit">(Hz)</span></label>
+          <input id="ddsCenterInput" type="number" step="0.1" min="1000" max="500000" placeholder="28000" />
+        </div>
+        <div class="field" id="ddsMinField">
+          <label for="ddsMinInput">Freq Min <span class="unit">(Hz)</span></label>
+          <input id="ddsMinInput" type="number" step="1" min="1000" max="500000" placeholder="20000" />
+        </div>
+        <div class="field" id="ddsMaxField">
+          <label for="ddsMaxInput">Freq Max <span class="unit">(Hz)</span></label>
+          <input id="ddsMaxInput" type="number" step="1" min="1000" max="500000" placeholder="40000" />
+        </div>
+        <div class="field">
+          <label for="kpInput">Kp <span class="unit" id="kpUnit">(V/ns)</span></label>
+          <input id="kpInput" type="number" step="0.0000001" min="0" placeholder="—" />
+        </div>
+        <div class="field">
+          <label for="kiInput">Ki <span class="unit" id="kiUnit">(V/(ns·s))</span></label>
+          <input id="kiInput" type="number" step="0.0000001" min="0" placeholder="—" />
+        </div>
+        <div class="field">
+          <label for="kdInput">Kd <span class="unit" id="kdUnit">(V·s/ns)</span></label>
+          <input id="kdInput" type="number" step="0.0000001" min="0" placeholder="—" />
+        </div>
+        <div class="field">
+          <label for="centerInput">Center <span class="unit">(V)</span></label>
+          <input id="centerInput" type="number" step="0.01" min="0" max="3.3" placeholder="—" />
+        </div>
+        <div class="field">
+          <label for="targetInput">Target <span class="unit">(ns)</span></label>
+          <input id="targetInput" type="number" step="1" placeholder="—" />
+        </div>
+        <div class="field">
+          <label for="slewInput">Slew <span id="slewUnit" class="unit">(V/s)</span></label>
+          <input id="slewInput" type="number" step="0.1" min="0.1" placeholder="—" />
+        </div>
+        <div class="field">
+          <label for="loopInput">Loop <span class="unit">(ms)</span></label>
+          <input id="loopInput" type="number" step="1" min="1" max="1000" placeholder="—" />
+        </div>
+        <div class="field">
+          <label for="thrInput">Lock threshold <span class="unit">(ns)</span></label>
+          <input id="thrInput" type="number" step="any" min="1.401298464324817e-45" placeholder="—" />
+        </div>
+        <div class="field">
+          <label for="holdInput">Lock hold cycles</label>
+          <input id="holdInput" type="number" step="1" min="1" placeholder="—" />
+        </div>
+        <div class="field">
+          <label for="timeoutInput">Lock timeout <span class="unit">(ms)</span></label>
+          <input id="timeoutInput" type="number" step="1" min="0" placeholder="—" />
+        </div>
+        <div class="field">
+          <label for="streamInput">Stream period <span class="unit">(ms)</span></label>
+          <input id="streamInput" type="number" step="1" min="1" max="65535" placeholder="—" />
+        </div>
+        <div class="field">
+          <label for="lossInput">Signal-loss behavior</label>
+          <select id="lossInput">
+            <option value="0">Freeze</option>
+            <option value="1">Center</option>
+            <option value="2">Zero</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="burdenResistanceInput">CT R<sub>burden</sub> <span class="unit">(Ω)</span></label>
+          <input id="burdenResistanceInput" type="number" step="0.1" min="0.1" max="1000000" placeholder="50.0" disabled />
+        </div>
+        <div class="field">
+          <label for="burdenCapacitanceInput">CT C<sub>burden</sub> <span class="unit">(nF)</span></label>
+          <input id="burdenCapacitanceInput" type="number" step="0.1" min="0" max="1000000" placeholder="6.8" disabled />
+        </div>
+        <div class="field">
+          <label for="ctInductanceInput">CT L<sub>sec</sub> <span class="unit">(mH)</span></label>
+          <input id="ctInductanceInput" type="number" step="0.1" min="0.001" max="100000" placeholder="24.0" disabled />
+        </div>
+        <div class="field">
+          <label for="ctTurnsInput">CT Turns <span class="unit">(1:N)</span></label>
+          <input id="ctTurnsInput" type="number" step="1" min="0.1" max="100000" placeholder="100" disabled />
+        </div>
+        <div class="field">
+          <label for="frontEndAttenInput">PC4 Divider Atten</label>
+          <input id="frontEndAttenInput" type="number" step="0.0001" min="0.001" max="1" placeholder="0.3333" disabled />
+        </div>
+        <div class="field">
+          <label for="goertzelPhaseOffsetInput">Goertzel Phase Offset <span class="unit">(°)</span></label>
+          <input id="goertzelPhaseOffsetInput" type="number" step="0.5" min="-360" max="360" placeholder="180.0" disabled title="Fixed phase offset in degrees (e.g. 180 if CT polarity is inverted)" />
+        </div>
+        <div class="field">
+          <label for="burdenCompEnabledInput">Burden Reactive Comp</label>
+          <select id="burdenCompEnabledInput" disabled title="Optional reactive CT burden phase/current compensation (C_burden || L_sec). Disabled by default.">
+            <option value="0">Disabled (Default)</option>
+            <option value="1">Enabled (R||C||L)</option>
+          </select>
+        </div>
+        <div class="field"><label for="refResistanceInput">REF filter R (Ω)</label><input id="refResistanceInput" type="number" min="0.1" max="1000000" step="0.1" placeholder="1000" disabled /></div>
+        <div class="field"><label for="refCapacitanceInput">REF filter C (nF)</label><input id="refCapacitanceInput" type="number" min="0" max="1000000" step="0.0001" placeholder="1" disabled /></div>
+        <div class="field"><label for="refCompEnabledInput">REF RC phase correction</label><select id="refCompEnabledInput" disabled title="First-order low-pass phase correction +atan(2πfRC). Enable after confirming the physical REF filter, then repeat the sweep and update the DPLL phase target."><option value="0">Disabled</option><option value="1">Enabled · pre-filter REF phase</option></select></div>
+      </div>
+
+      <div class="control-actions">
+        <button id="applyCfgBtn" class="btn btn-primary" disabled title="Send configuration to running controller in RAM (does not save to EEPROM)">Apply (RAM)</button>
+        <button id="saveCfgBtn" class="btn btn-save" disabled title="Save current active configuration to 24LC16B EEPROM">Save to EEPROM</button>
+        <button id="loadCfgBtn" class="btn btn-ghost" disabled title="Reload configuration from 24LC16B EEPROM">Load from EEPROM</button>
+        <button id="resetEepromBtn" class="btn btn-reset-eeprom" disabled title="Erase EEPROM configuration and revert controller to factory defaults">Reset EEPROM</button>
+        <button id="resetLoopBtn" class="btn btn-warn">Reset loop</button>
+        <button id="runLoopBtn" class="btn btn-success">Run loop</button>
+        <button id="shutdownBtn" class="btn btn-danger">Shutdown</button>
+      </div>
+
+      <div class="manual-tabs">
+        <button type="button" id="tabManualDac" class="manual-tab active">Manual DAC (Voltage)</button>
+        <button type="button" id="tabManualDds" class="manual-tab">Manual DDS (Frequency)</button>
+      </div>
+
+      <div class="manual-box" id="manualDacBox">
+        <div class="manual-head">
+          <span>Manual DAC Voltage Control</span>
+          <span class="manual-value mono" id="manualDacValue">0.00 V</span>
+        </div>
+        <div class="manual-slider-row">
+          <input id="manualDacSlider" type="range" min="0" max="3.3" step="0.01" value="0" disabled />
+          <input id="manualDacInput" type="number" min="0" max="3.3" step="0.01" value="0.00" class="manual-num-input" disabled />
+        </div>
+        <div class="manual-foot">
+          <button id="manualSetBtn" class="btn btn-warn" disabled>Set manual voltage</button>
+          <span class="hint">Setting a manual voltage disengages the loop.</span>
+        </div>
+      </div>
+
+      <div class="manual-box" id="manualDdsBox" hidden>
+        <div class="manual-head">
+          <span>Manual DDS Frequency Control</span>
+          <span class="manual-value mono" id="manualDdsValue">28000.00 Hz</span>
+        </div>
+        <div class="manual-slider-row">
+          <input id="manualDdsSlider" type="range" min="20000" max="40000" step="1" value="28000" disabled />
+          <input id="manualDdsInput" type="number" min="1000" max="500000" step="0.1" value="28000" class="manual-num-input" disabled />
+        </div>
+        <div class="manual-foot">
+          <button id="manualDdsSetBtn" class="btn btn-warn" disabled>Set manual frequency</button>
+          <span class="hint">Setting a manual frequency disengages the loop.</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- ======================= Log ======================= -->
+    <section class="panel log-panel" data-view="monitor">
+      <div class="panel-head">
+        <h2>Event Log</h2>
+        <button id="clearLogBtn" class="btn btn-ghost">Clear</button>
+      </div>
+      <div id="log" class="log" aria-live="polite"></div>
+    </section>

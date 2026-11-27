@@ -325,7 +325,15 @@ public static class DpllProtocol
             MeasuredFreqHz = ReadFloatLe(payload, 12),
             PhaseDiffNs = ReadFloatLe(payload, 16),
             PhaseDegrees = ReadFloatLe(payload, 20),
-            CurrentMagnitude_mA = payload.Length >= 28 ? ReadFloatLe(payload, 24) : 0f
+            CurrentMagnitude_mA = payload.Length >= 28 ? ReadFloatLe(payload, 24) : 0f,
+            AdaptiveBracketHz = payload.Length >= 33 ? ReadFloatLe(payload, 28) : null,
+            AdaptiveStatus = payload.Length >= 33 ? payload[32] : (byte)0,
+            RefinementStage = payload.Length >= 52 ? BinaryPrimitives.ReadUInt16LittleEndian(payload.Slice(33, 2)) : null,
+            PointRole = payload.Length >= 52 ? payload[35] : (byte)0,
+            ReferenceCurrentChangePct = payload.Length >= 52 ? ReadFloatLe(payload, 36) : null,
+            ReferencePhaseChangeDeg = payload.Length >= 52 ? ReadFloatLe(payload, 40) : null,
+            VariationCurrent_mA = payload.Length >= 52 ? ReadFloatLe(payload, 44) : null,
+            AdaptiveCandidateHz = payload.Length >= 52 && float.IsFinite(ReadFloatLe(payload, 48)) ? ReadFloatLe(payload, 48) : null
         };
     }
 

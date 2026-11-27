@@ -1,0 +1,30 @@
+using System.Buffers.Binary;
+using System.Text.Json;
+using DPLL_Ultrasonic_DAQ.Protocol;
+
+void Check(bool condition) { if (!condition) throw new Exception("Bode protocol check failed"); }
+void Float(byte[] bytes, int offset, float value) =>
+    BinaryPrimitives.WriteSingleLittleEndian(bytes.AsSpan(offset, 4), value);
+
+var bytes = new byte[52];
+bytes[0] = 0; bytes[1] = 1;
+BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(2), 11);
+BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(4), 200);
+Float(bytes, 8, 33540); Float(bytes, 20, 32); Float(bytes, 24, 852);
+Float(bytes, 28, 1.875f); bytes[32] = 5;
+BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(33), 6); bytes[35] = 3;
+Float(bytes, 36, 0.8f); Float(bytes, 40, 0.4f); Float(bytes, 44, 1.7f); Float(bytes, 48, 33538.08f);
+var point = DpllProtocol.DecodeBodeSweepPoint(bytes);
+Check(point.RefinementStage == 6 && point.PointRole == 3 && point.AdaptiveStatus == 5);
+Check(point.CurrentMagnitude_mA == 852 && point.ReferenceCurrentChangePct == 0.8f);
+Check(point.ReferencePhaseChangeDeg == 0.4f && point.VariationCurrent_mA == 1.7f);
+Check(point.AdaptiveCandidateHz == 33538.08f);
+Float(bytes, 48, float.NaN);
+point = DpllProtocol.DecodeBodeSweepPoint(bytes);
+Check(point.AdaptiveCandidateHz == null);
+Check(JsonSerializer.Serialize(point).Contains("null"));
+var legacy = DpllProtocol.DecodeBodeSweepPoint(bytes.AsSpan(0, 33));
+Check(legacy.RefinementStage == null && legacy.PointRole == 0);
+Check(legacy.ReferenceCurrentChangePct == null && legacy.AdaptiveCandidateHz == null);
+Check(legacy.CurrentMagnitude_mA == 852 && legacy.AdaptiveBracketHz == 1.875f);
+Console.WriteLine("Bode protocol checks passed: extended payload, absent candidate, JSON serialization, legacy payload.");

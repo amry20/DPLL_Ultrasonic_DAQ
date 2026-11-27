@@ -1,0 +1,30 @@
+<!-- ======================= ADC Waveform Oscilloscope ======================= -->
+    <section class="panel scope-panel" id="scopePanel" data-view="scope">
+      <div class="panel-head">
+        <h2>ADC Waveform Snapshot <span class="chip chip-dim" style="font-size: 11px; margin-left: 8px;">PC4 CT Out &amp; PA7 Drive Ref</span></h2>
+        <div class="scope-controls">
+          <button id="scopeCaptureBtn" type="button" class="btn btn-primary">⚡ Capture Waveform</button>
+          <label class="scope-auto-label">
+            <input id="scopeContinuousCheck" type="checkbox" /> Live (2 Hz)
+          </label>
+          <button id="scopeDownloadImgBtn" type="button" class="btn btn-ghost" disabled title="Download high-resolution PNG image of the waveform snapshot">🖼️ Save PNG</button>
+          <button id="scopeDownloadCsvBtn" type="button" class="btn btn-success" disabled title="Download raw ADC counts and voltage samples as CSV">💾 Download CSV</button>
+        </div>
+      </div>
+      <p class="scope-help">
+        Synchronous 750 kSPS dual-channel ADC snapshot. Displays the transducer current waveform captured at <strong>PC4</strong> (CT burden) centered at VREF (1.65 V) alongside the drive reference from <strong>PA7</strong>.
+      </p>
+
+      <div class="scope-metrics-bar">
+        <span class="chip">PC4 Peak: <strong id="scopeVpkText" class="mono" style="margin-left: 4px;">—</strong></span>
+        <span class="chip">PC4 Offset (Vmid): <strong id="scopeVmidText" class="mono" style="margin-left: 4px;">—</strong></span>
+        <span class="chip">CT Burden Vpk: <strong id="scopeVburdenText" class="mono" style="margin-left: 4px;">—</strong></span>
+        <span class="chip">Drive Freq: <strong id="scopeFreqText" class="mono" style="margin-left: 4px;">—</strong></span>
+        <span class="chip">Sample Rate: <strong class="mono" style="margin-left: 4px;">750 kSPS (1.33 µs/pt)</strong></span>
+        <span class="chip scope-clip-badge" id="scopeClipBadge" style="display: none;">⚠️ CLIPPING DETECTED</span>
+      </div>
+
+      <div class="chart-box scope-chart-box">
+        <div id="scopeChart" class="echart-canvas"></div>
+      </div>
+    </section>

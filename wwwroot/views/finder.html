@@ -1,0 +1,66 @@
+    <!-- ======================= Response Finder ======================= -->
+    <section class="panel resonance-finder finder-panel" id="trueResonanceFinderPanel" data-view="finder">
+      <div class="resonance-finder-head">
+        <div>
+          <span class="resonance-finder-eyebrow">RESONANCE ANALYSIS</span>
+          <h3>Response Finder</h3>
+          <p>Each current-peak stage includes two fixed-frequency reference pulses to measure within-stage change. The initial range is a starting bracket. A peak at its edge expands the search; an interior peak narrows it. Stages continue toward the target resolution within the supported frequency band. All stages remain on the chart. Scroll the legend and click a series to hide or show it.</p>
+        </div>
+        <span class="resonance-finder-tag">Dynamic range · firmware 2.0.6</span>
+      </div>
+      <div class="field"><label for="finderObjectiveInput">Tracking objective · choose before starting phase sweep</label><select id="finderObjectiveInput"><option value="current_peak">Current response peak · phase may be nonzero</option><option value="phase_zero">Rising PWM-current phase crossing · 0°</option></select></div>
+      <p class="resonance-finder-note">Current peak and phase zero can occur at different frequencies. Neither objective alone confirms a mechanical resonance. Terminal voltage/current measurements and mechanical validation are needed to identify the mode.</p>
+      <div class="resonance-finder-steps">
+        <div class="resonance-finder-step"><span class="resonance-step-number">1</span><span><strong>Wide sweep</strong><small>Locate the chosen current peak or rising phase zero</small></span></div>
+        <div class="resonance-finder-step"><span class="resonance-step-number">2</span><span><strong>Refinement</strong><small>Rescan locally for the same electrical response</small></span></div>
+        <div class="resonance-finder-step"><span class="resonance-step-number">3</span><span><strong>Review result</strong><small>Sweep stops. Repeat manually only if another measurement is needed.</small></span></div>
+      </div>
+
+      <div class="matching-sweep-bar">
+        <div class="matching-sweep-info">
+          <span class="matching-sweep-label">1 · INITIAL WIDE SWEEP</span>
+          <span id="finderSweepSummary" class="mono">—</span>
+        </div>
+        <div class="bode-controls">
+          <button id="finderStartSweepBtn" type="button" class="btn btn-primary" disabled>▶ Start Initial Sweep</button>
+          <button id="finderStopSweepBtn" type="button" class="btn btn-danger" hidden>⏹ Stop Sweep</button>
+        </div>
+      </div>
+      <div class="cal-progress-wrapper" id="finderProgressWrapper" hidden>
+        <div class="cal-progress-header">
+          <span id="finderProgressText">Step 0 of 0 (0%)</span>
+          <span id="finderLiveStats" class="mono">Freq: — | Phase: — | Samples: —</span>
+        </div>
+        <div class="cal-progress-bar">
+          <div class="cal-progress-fill" id="finderProgressFill" style="width: 0%;"></div>
+        </div>
+      </div>
+
+      <div class="resonance-finder-result">
+        <div><span class="resonance-result-label">2 · FINDER STATUS</span><strong id="trueResonanceFinderStatus" aria-live="polite">Run the phase sweep to begin</strong></div>
+        <button id="trueResonanceFinderBtn" class="btn btn-primary" disabled>Refine selected response</button>
+      </div>
+      <p id="finderMeasurement" class="resonance-finder-note" aria-live="polite">No response measured yet.</p>
+      <p id="finderPlanText" class="resonance-finder-note" aria-live="polite">A short measurement plan appears after the phase sweep.</p>
+      <p id="finderExplanation" class="resonance-finder-note" aria-live="polite">The first fine sweep establishes a reference. Later results show observed changes from that reference and the previous verification.</p>
+
+      <div class="sweep-chart-grid">
+        <div class="chart-box bode-chart-box">
+          <div class="chart-title">
+            <span>Initial wide sweep · coarse range</span>
+            <span class="bode-click-hint">Locates candidate for refinement</span>
+          </div>
+          <div id="finderCoarseChart" class="echart-canvas bode-chart-canvas"></div>
+        </div>
+        <div class="chart-box bode-chart-box">
+          <div class="chart-title">Fine verification · local range <span class="bode-click-hint">Click a point to use it for DPLL configuration</span></div>
+          <div class="bode-controls"><button id="downloadFineCsvBtn" class="btn btn-success" disabled>Download fine CSV</button><button id="downloadFinePngBtn" class="btn btn-ghost" disabled>Save fine PNG</button></div>
+          <div id="fineBodeChart" class="echart-canvas bode-chart-canvas"></div>
+        </div>
+      </div>
+
+      <div class="resonance-finder-history-head"><strong>Verification history <small>(cleared when a new phase sweep starts)</small></strong><button id="finderHistoryExportBtn" type="button" class="btn btn-ghost" disabled>Download history CSV</button></div>
+      <div class="cal-table-container"><table class="cal-table"><thead><tr><th>#</th><th>Stage</th><th>Time</th><th>Initial (Hz)</th><th>Fine (Hz)</th><th>Step (Hz)</th><th>Peak width (Hz)</th><th>Local peaks</th><th>vs first verify (Hz)</th><th>Peak (mA)</th><th>Status</th><th>Engineer note</th></tr></thead><tbody id="finderHistoryBody"><tr><td colspan="12">No verifications yet.</td></tr></tbody></table></div>
+      <div class="cal-table-container"><table class="cal-table"><thead><tr><th colspan="9">Latest fine sweep points</th></tr><tr><th>#</th><th>Stage / role</th><th>Target Freq (Hz)</th><th>Measured Freq (Hz)</th><th>Phase (°)</th><th>Phase (ns)</th><th>Current (mA)</th><th>Samples</th><th>Status</th></tr></thead><tbody id="fineBodeTableBody"><tr class="cal-empty-row"><td colspan="9">No fine sweep yet.</td></tr></tbody></table></div>
+      <p class="resonance-finder-note">The peak can move as liquid temperature, vial temperature, vial geometry or loading changes during sonication. These measurements describe the response but cannot identify which factor caused a shift. Phase uses the PWM reference; terminal voltage sensing is needed for mechanical confirmation.</p>
+    </section>

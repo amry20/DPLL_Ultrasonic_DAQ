@@ -35,6 +35,9 @@
     ['FrontEndAttenuation', 'frontEndAttenInput', 0.001, 1.0, false, true],
     ['GoertzelPhaseOffsetDeg', 'goertzelPhaseOffsetInput', -360, 360, false, true],
     ['BurdenCompEnabled', 'burdenCompEnabledInput', 0, 1, true, true],
+    ['RefResistanceOhms', 'refResistanceInput', 0.1, 1000000, false, true],
+    ['RefCapacitanceNf', 'refCapacitanceInput', 0, 1000000, false, true],
+    ['RefCompEnabled', 'refCompEnabledInput', 0, 1, true, true],
   ];
   const gainFields = ['Kp', 'Ki', 'Kd', 'MaxSlew'];
 

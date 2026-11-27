@@ -44,6 +44,9 @@ public sealed class DpllConfiguration
 
     /// <summary>Reactive CT burden compensation (C_burden || L_sec): 0=disabled (default), 1=enabled; null when unsupported.</summary>
     public int? BurdenCompEnabled { get; set; }
+    public double? RefResistanceOhms { get; set; }
+    public double? RefCapacitanceNf { get; set; }
+    public int? RefCompEnabled { get; set; }
 
     /// <summary>Proportional gain, V/ns (DAC) or Hz/ns (DDS).</summary>
     public double Kp { get; set; }

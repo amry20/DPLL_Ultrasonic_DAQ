@@ -601,6 +601,9 @@ public sealed class SerialDeviceService : IDisposable
                         float atten = ReadFloat(payload.Slice(16, 4));
                         float pOff  = payload.Length >= 24 ? ReadFloat(payload.Slice(20, 4)) : 180f;
                         int   compEn = payload.Length >= 25 ? (payload[24] != 0 ? 1 : 0) : 0;
+                        double? refR = payload.Length >= 34 ? ReadFloat(payload.Slice(25, 4)) : null;
+                        double? refC = payload.Length >= 34 ? ReadFloat(payload.Slice(29, 4)) * 1e9 : null;
+                        int? refEnabled = payload.Length >= 34 ? (payload[33] != 0 ? 1 : 0) : null;
                         SetConfigValue(c =>
                         {
                             c.BurdenResistanceOhms    = rB;
@@ -610,6 +613,9 @@ public sealed class SerialDeviceService : IDisposable
                             c.FrontEndAttenuation     = atten;
                             c.GoertzelPhaseOffsetDeg  = pOff;
                             c.BurdenCompEnabled       = compEn;
+                            c.RefResistanceOhms = refR;
+                            c.RefCapacitanceNf = refC;
+                            c.RefCompEnabled = refEnabled;
                         });
                     }
                     break;
@@ -734,7 +740,7 @@ public sealed class SerialDeviceService : IDisposable
         Opcode.GET_CAPTURE_EDGE => payload.Length == 2 && payload[0] <= 2 && payload[1] <= 2,
         Opcode.GET_TRACKING_DIR => payload.Length == 1 && payload[0] <= 1,
         Opcode.GET_PHASE_SOURCE => payload.Length == 1 && payload[0] <= 1,
-        Opcode.GET_GOERTZEL_BURDEN => payload.Length is 20 or 24 or 25,
+        Opcode.GET_GOERTZEL_BURDEN => payload.Length is 20 or 24 or 25 or 34,
         Opcode.GET_GENERATOR_SOURCE => payload.Length == 1 && payload[0] <= 2,
         Opcode.GET_DDS_MCO_CLOCK => payload.Length == 1 && payload[0] <= 6,
         Opcode.GET_SIGNAL_LOSS_BEHAVIOR => payload.Length == 1 && payload[0] <= 2,
@@ -988,6 +994,9 @@ public sealed class SerialDeviceService : IDisposable
             _config.FrontEndAttenuation = null;
             _config.GoertzelPhaseOffsetDeg = null;
             _config.BurdenCompEnabled = null;
+            _config.RefResistanceOhms = null;
+            _config.RefCapacitanceNf = null;
+            _config.RefCompEnabled = null;
         }
         if (_config is null) return false;
         _config.ReadbackComplete = allOk && !_disposed && ReferenceEquals(sessionPort, _port) && _port is { IsOpen: true };
@@ -1215,7 +1224,8 @@ public sealed class SerialDeviceService : IDisposable
             if (patch.BurdenResistanceOhms.HasValue || patch.BurdenCapacitanceNf.HasValue ||
                 patch.CtSecondaryInductanceMh.HasValue || patch.CtTurnsRatio.HasValue ||
                 patch.FrontEndAttenuation.HasValue || patch.GoertzelPhaseOffsetDeg.HasValue ||
-                patch.BurdenCompEnabled.HasValue)
+                patch.BurdenCompEnabled.HasValue || patch.RefResistanceOhms.HasValue ||
+                patch.RefCapacitanceNf.HasValue || patch.RefCompEnabled.HasValue)
             {
                 float rB    = (float)(patch.BurdenResistanceOhms    ?? _config!.BurdenResistanceOhms!.Value);
                 float cB    = (float)((patch.BurdenCapacitanceNf    ?? _config!.BurdenCapacitanceNf!.Value) * 1e-9);
@@ -1224,7 +1234,11 @@ public sealed class SerialDeviceService : IDisposable
                 float atten = (float)(patch.FrontEndAttenuation     ?? _config!.FrontEndAttenuation!.Value);
                 float pOff  = (float)(patch.GoertzelPhaseOffsetDeg  ?? _config!.GoertzelPhaseOffsetDeg ?? 180.0);
                 int   compEn = patch.BurdenCompEnabled              ?? _config!.BurdenCompEnabled ?? 0;
-                byte[] buf = new byte[25];
+                bool refSupported = _config.RefCompEnabled.HasValue;
+                float refR = (float)(patch.RefResistanceOhms ?? _config.RefResistanceOhms ?? 1000);
+                float refC = (float)((patch.RefCapacitanceNf ?? _config.RefCapacitanceNf ?? 1) * 1e-9);
+                int refEnabled = patch.RefCompEnabled ?? _config.RefCompEnabled ?? 0;
+                byte[] buf = new byte[refSupported ? 34 : 25];
                 BinaryPrimitives.WriteSingleLittleEndian(buf.AsSpan(0, 4), rB);
                 BinaryPrimitives.WriteSingleLittleEndian(buf.AsSpan(4, 4), cB);
                 BinaryPrimitives.WriteSingleLittleEndian(buf.AsSpan(8, 4), lS);
@@ -1232,13 +1246,21 @@ public sealed class SerialDeviceService : IDisposable
                 BinaryPrimitives.WriteSingleLittleEndian(buf.AsSpan(16, 4), atten);
                 BinaryPrimitives.WriteSingleLittleEndian(buf.AsSpan(20, 4), pOff);
                 buf[24] = compEn != 0 ? (byte)1 : (byte)0;
+                if (refSupported) {
+                    BinaryPrimitives.WriteSingleLittleEndian(buf.AsSpan(25, 4), refR);
+                    BinaryPrimitives.WriteSingleLittleEndian(buf.AsSpan(29, 4), refC);
+                    buf[33] = (byte)refEnabled;
+                }
                 await SetAndReadAsync(Opcode.SET_GOERTZEL_BURDEN, buf, Opcode.GET_GOERTZEL_BURDEN,
                     () => _config is not null &&
                           _config.BurdenResistanceOhms.HasValue && SameFloat(_config.BurdenResistanceOhms.Value, rB) &&
                           _config.CtTurnsRatio.HasValue && SameFloat(_config.CtTurnsRatio.Value, ctN) &&
                           _config.FrontEndAttenuation.HasValue && SameFloat(_config.FrontEndAttenuation.Value, atten) &&
                           (!_config.GoertzelPhaseOffsetDeg.HasValue || SameFloat(_config.GoertzelPhaseOffsetDeg.Value, pOff)) &&
-                          (!_config.BurdenCompEnabled.HasValue || _config.BurdenCompEnabled.Value == compEn)).ConfigureAwait(false);
+                          (!_config.BurdenCompEnabled.HasValue || _config.BurdenCompEnabled.Value == compEn) &&
+                          (!refSupported || (_config.RefCompEnabled == refEnabled &&
+                            _config.RefResistanceOhms.HasValue && SameFloat(_config.RefResistanceOhms.Value, refR) &&
+                            _config.RefCapacitanceNf.HasValue && SameFloat(_config.RefCapacitanceNf.Value * 1e-9, refC)))).ConfigureAwait(false);
             }
 
             if (!await RefreshConfigurationCoreAsync().ConfigureAwait(false))
@@ -1310,6 +1332,12 @@ public sealed class SerialDeviceService : IDisposable
         Range(p.FrontEndAttenuation, 0.001, 1.0, nameof(p.FrontEndAttenuation));
         Range(p.GoertzelPhaseOffsetDeg, -360.0, 360.0, nameof(p.GoertzelPhaseOffsetDeg));
         Range(p.BurdenCompEnabled, 0, 1, nameof(p.BurdenCompEnabled));
+        Range(p.RefResistanceOhms, 0.1, 1e6, nameof(p.RefResistanceOhms));
+        Range(p.RefCapacitanceNf, 0, 1e6, nameof(p.RefCapacitanceNf));
+        Range(p.RefCompEnabled, 0, 1, nameof(p.RefCompEnabled));
+        if ((p.RefResistanceOhms.HasValue || p.RefCapacitanceNf.HasValue || p.RefCompEnabled.HasValue) &&
+            (!c.RefResistanceOhms.HasValue || !c.RefCapacitanceNf.HasValue || !c.RefCompEnabled.HasValue))
+            throw new InvalidOperationException("Reference RC correction requires firmware v2.0.2 or newer.");
         if ((p.BurdenResistanceOhms.HasValue || p.BurdenCapacitanceNf.HasValue ||
              p.CtSecondaryInductanceMh.HasValue || p.CtTurnsRatio.HasValue ||
              p.FrontEndAttenuation.HasValue || p.GoertzelPhaseOffsetDeg.HasValue ||
@@ -1374,6 +1402,18 @@ public sealed class SerialDeviceService : IDisposable
     /// <summary>Start firmware-driven Phase Response (Bode Plot) sweep.</summary>
     public void StartBodeSweep(float startFreqHz, float stopFreqHz, float stepFreqHz, uint pulseOnMs, uint restGapMs) =>
         SendBinary(Opcode.START_BODE_SWEEP, DpllProtocol.EncodeStartBodeSweep(startFreqHz, stopFreqHz, stepFreqHz, pulseOnMs, restGapMs));
+
+    public void StartAdaptiveSweep(float low, float high, float resolution, uint pulseMs, uint gapMs, byte mode, ushort points, byte stagePoints)
+    {
+        if (_config?.FirmwareVersion != "DPLL v2.0.6" || _config.PhaseSource != 1)
+            throw new InvalidOperationException("Reference-aware refinement requires firmware v2.0.6 with Goertzel phase source. No sweep was sent.");
+        var payload = new byte[24];
+        DpllProtocol.EncodeStartBodeSweep(low, high, resolution, pulseMs, gapMs).CopyTo(payload, 0);
+        payload[20] = mode;
+        BinaryPrimitives.WriteUInt16LittleEndian(payload.AsSpan(21, 2), points);
+        payload[23] = stagePoints;
+        SendBinary(Opcode.START_BODE_SWEEP, payload);
+    }
 
     /// <summary>Stop / abort firmware-driven Phase Response (Bode Plot) sweep.</summary>
     public void StopBodeSweep() =>

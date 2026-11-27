@@ -35,6 +35,9 @@ public sealed class DpllConfigurationPatch
     public double? FrontEndAttenuation { get; set; }
     public double? GoertzelPhaseOffsetDeg { get; set; }
     public int? BurdenCompEnabled { get; set; }
+    public double? RefResistanceOhms { get; set; }
+    public double? RefCapacitanceNf { get; set; }
+    public int? RefCompEnabled { get; set; }
 
     /// <summary>Source whose Kp/Ki/Kd/MaxSlew the user read before editing.
     /// Required for gain edits; prevents a second client from changing the active bank underneath them.</summary>

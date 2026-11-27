@@ -40,7 +40,9 @@ function fixture(cfg = configuration()) {
           remove(c) {}
         },
         addEventListener(type, handler) { this.listeners[type] = handler; },
-        appendChild() {}, removeChild() {}, querySelector() { return { textContent: '' }; },
+        appendChild() {}, removeChild() {}, replaceChildren() {},
+        insertRow() { return { insertCell() { return { textContent: '' }; } }; },
+        querySelector() { return null; },
       });
     }
     return elements.get(id);
@@ -56,6 +58,7 @@ function fixture(cfg = configuration()) {
         callObj.extra = rest.map(r => JSON.parse(JSON.stringify(r)));
       }
       calls.push(callObj);
+      if (method === 'PrepareSweep') return 'test-sweep-token';
       return true;
     },
   });
@@ -265,7 +268,9 @@ test('frequency calibration sweep steps through target range, records deviation,
         textContent: '', hidden: false, disabled: false, className: '', dataset: {}, style: {},
         listeners: {}, classList: { toggle() {}, add() {}, remove() {} },
         addEventListener(type, handler) { this.listeners[type] = handler; },
-        appendChild() {}, removeChild() {}, querySelector() { return { textContent: '' }; },
+        appendChild() {}, removeChild() {}, replaceChildren() {},
+        insertRow() { return { insertCell() { return { textContent: '' }; } }; },
+        querySelector() { return null; },
       });
     }
     return elements.get(id);
@@ -374,10 +379,12 @@ test('bode phase response sweep invokes StartBodeSweep, plots points in deg/ns, 
   assert.match(f.element('bodeCalcDisplay').textContent, /3 steps/);
 
   await f.element('startBodeBtn').listeners.click();
-  assert.equal(f.calls.length, 1);
-  assert.equal(f.calls[0].method, 'StartBodeSweep');
-  assert.equal(f.calls[0].patch, 28000);
-  assert.deepEqual(f.calls[0].extra, [28200, 100, 60, 150]);
+  assert.equal(f.calls.length, 2);
+  assert.equal(f.calls[0].method, 'PrepareSweep');
+  assert.equal(f.calls[0].patch, false);
+  assert.equal(f.calls[1].method, 'StartBodeSweep');
+  assert.equal(f.calls[1].patch, 28000);
+  assert.deepEqual(f.calls[1].extra, [28200, 100, 60, 150, 'test-sweep-token']);
 
   // Simulate 3 BodeSweepPoint frames crossing 0 deg and 600 ns target phase
   f.run('state.config = { TargetPhase: 600 }');

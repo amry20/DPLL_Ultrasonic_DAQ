@@ -13,11 +13,13 @@ public class DpllHub : Hub
 {
     private readonly SerialDeviceService _device;
     private readonly CsvLoggerService _logger;
+    private readonly SweepStartGuard _sweepGuard;
 
-    public DpllHub(SerialDeviceService device, CsvLoggerService logger)
+    public DpllHub(SerialDeviceService device, CsvLoggerService logger, SweepStartGuard sweepGuard)
     {
         _device = device;
         _logger = logger;
+        _sweepGuard = sweepGuard;
     }
 
     /// <summary>
@@ -129,8 +131,25 @@ public class DpllHub : Hub
         _device.RequestSonicationStatus();
 
     /// <summary>Start firmware-driven Phase Response (Bode Plot) sweep.</summary>
-    public void StartBodeSweep(double startFreqHz, double stopFreqHz, double stepFreqHz, uint pulseOnMs, uint restGapMs) =>
-        _device.StartBodeSweep((float)startFreqHz, (float)stopFreqHz, (float)stepFreqHz, pulseOnMs, restGapMs);
+    public string PrepareSweep(bool fine) => _sweepGuard.Prepare(Context.ConnectionId, fine);
+    public object GetSweepPolicy() => new { GuardVersion = 3, AutomaticRepeats = false, AdaptiveRangeExpansion = true };
+
+    public void StartBodeSweep(double startFreqHz, double stopFreqHz, double stepFreqHz, uint pulseOnMs, uint restGapMs, string token)
+    {
+        _sweepGuard.Consume(Context.ConnectionId, token, startFreqHz, stopFreqHz, stepFreqHz, pulseOnMs, restGapMs);
+        try { _device.StartBodeSweep((float)startFreqHz, (float)stopFreqHz, (float)stepFreqHz, pulseOnMs, restGapMs); }
+        catch { _sweepGuard.Complete(); throw; }
+    }
+
+    public void StartAdaptiveSweep(double low, double high, double resolution, uint pulseMs, uint gapMs, string objective, int maxPoints, int stagePoints, string token)
+    {
+        if (objective is not ("current_peak" or "phase_zero")) throw new HubException("Invalid refinement objective.");
+        if (stagePoints is not (7 or 9 or 11)) throw new HubException("Invalid stage sampling density.");
+        _sweepGuard.Consume(Context.ConnectionId, token, low, high, resolution, pulseMs, gapMs, maxPoints);
+        try { _device.StartAdaptiveSweep((float)low, (float)high, (float)resolution, pulseMs, gapMs,
+            (byte)(objective == "phase_zero" ? 1 : 0), (ushort)maxPoints, (byte)stagePoints); }
+        catch { _sweepGuard.Complete(); throw; }
+    }
 
     /// <summary>Stop / abort firmware-driven Phase Response (Bode Plot) sweep.</summary>
     public void StopBodeSweep() =>

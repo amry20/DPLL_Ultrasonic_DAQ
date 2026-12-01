@@ -1,0 +1,4 @@
+# Vendored third-party frontend assets & libraries
+wwwroot/assets/
+wwwroot/js/signalr.js
+wwwroot/js/signalr.min.js

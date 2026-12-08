@@ -1,12 +1,12 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-page="monitor">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>DPLL Ultrasonic Frequency Tracking — DAQ</title>
   <!-- Font Inter (offline, dari assets) -->
   <link rel="stylesheet" href="assets/fonts/inter2/inter2.css" />
-  <link rel="stylesheet" href="css/site.css?v=20261119-16" />
+  <link rel="stylesheet" href="css/site.css?v=20261207-4" />
 </head>
 <body>
   <header class="topbar">
@@ -48,70 +48,56 @@
       <nav class="sidebar-nav">
         <div class="sidebar-group">
           <div class="sidebar-group-label">Monitoring</div>
-          <button type="button" class="sidebar-link active" data-view-target="monitor" aria-current="page">
-            <span class="sidebar-icon" aria-hidden="true">📊</span>
+          <a href="monitor.html" class="sidebar-link active" data-view-target="monitor" aria-current="page">
+            <span class="sidebar-icon" aria-hidden="true">01</span>
             <span class="sidebar-text">
               <strong>Monitor &amp; Control</strong>
-              <small>Status, trends, DPLL, log</small>
+              <small>Status, waveform, sonication, DPLL</small>
             </span>
-          </button>
+          </a>
         </div>
 
         <div class="sidebar-group">
           <div class="sidebar-group-label">Measurement Tools</div>
-          <button type="button" class="sidebar-link" data-view-target="sonication">
-            <span class="sidebar-icon" aria-hidden="true">⚡</span>
-            <span class="sidebar-text">
-              <strong>Pulse Sonication</strong>
-              <small>PA5 HW timer burst</small>
-            </span>
-          </button>
-          <button type="button" class="sidebar-link" data-view-target="scope">
-            <span class="sidebar-icon" aria-hidden="true">〰️</span>
-            <span class="sidebar-text">
-              <strong>ADC Waveform</strong>
-              <small>PC4 CT &amp; PA7 snapshot</small>
-            </span>
-          </button>
-          <button type="button" class="sidebar-link" data-view-target="bode">
-            <span class="sidebar-icon" aria-hidden="true">📈</span>
+          <a href="bode.html" class="sidebar-link" data-view-target="bode">
+            <span class="sidebar-icon" aria-hidden="true">04</span>
             <span class="sidebar-text">
               <strong>Phase Sweep</strong>
               <small>Bode plot · full range</small>
             </span>
-          </button>
-          <button type="button" class="sidebar-link" data-view-target="finder">
-            <span class="sidebar-icon" aria-hidden="true">🔍</span>
+          </a>
+          <a href="finder.html" class="sidebar-link" data-view-target="finder">
+            <span class="sidebar-icon" aria-hidden="true">05</span>
             <span class="sidebar-text">
               <strong>Response Finder</strong>
               <small>Initial + fine resonance</small>
             </span>
-          </button>
-          <button type="button" class="sidebar-link" data-view-target="matching">
-            <span class="sidebar-icon" aria-hidden="true">🧩</span>
+          </a>
+          <a href="matching.html" class="sidebar-link" data-view-target="matching">
+            <span class="sidebar-icon" aria-hidden="true">06</span>
             <span class="sidebar-text">
               <strong>Compensation Advisor</strong>
               <small>Capacitor matching</small>
             </span>
-          </button>
-          <button type="button" class="sidebar-link" data-view-target="calibration">
-            <span class="sidebar-icon" aria-hidden="true">🎯</span>
+          </a>
+          <a href="calibration.html" class="sidebar-link" data-view-target="calibration">
+            <span class="sidebar-icon" aria-hidden="true">07</span>
             <span class="sidebar-text">
-              <strong>Freq Calibration</strong>
-              <small>DDS / VCO sweep</small>
+              <strong>Frequency Sweep QA</strong>
+              <small>Targets, REF telemetry, CSV</small>
             </span>
-          </button>
+          </a>
         </div>
 
         <div class="sidebar-group sidebar-group-bottom">
           <div class="sidebar-group-label">Layout</div>
-          <button type="button" class="sidebar-link" data-view-target="all">
-            <span class="sidebar-icon" aria-hidden="true">📑</span>
+          <a href="all.html" class="sidebar-link" data-view-target="all">
+            <span class="sidebar-icon" aria-hidden="true">ALL</span>
             <span class="sidebar-text">
               <strong>All Tools (Scroll)</strong>
               <small>Show every panel</small>
             </span>
-          </button>
+          </a>
         </div>
       </nav>
     </aside>
@@ -126,6 +112,21 @@
     <span class="footer-sep">·</span>
     <span>Serial protocol: binary opcodes · Stream rate from firmware configuration</span>
   </footer>
+
+  <template id="workspaceHeroTemplate">
+    <section class="workspace-hero" aria-labelledby="workspaceTitle">
+      <div class="workspace-hero-copy">
+        <p class="workspace-eyebrow"><span class="workspace-eyebrow-line"></span> DPLL / ENGINEERING WORKBENCH <span id="workspaceIndex">01</span></p>
+        <h2 id="workspaceTitle">Monitor &amp; Control</h2>
+        <p id="workspaceDescription">Observe live telemetry, inspect loop state, and control the instrument from one place.</p>
+      </div>
+      <div class="workspace-hero-meta" aria-label="Workspace context">
+        <span class="workspace-meta-label">ACTIVE WORKSPACE</span>
+        <strong id="workspaceCategory">MONITORING</strong>
+        <span class="workspace-meta-note">Live hardware data only when connected</span>
+      </div>
+    </section>
+  </template>
 
   <!-- ======================= Jumper Warning Modal ======================= -->
   <div id="jumperModal" class="modal-overlay" hidden>
@@ -145,49 +146,6 @@
     </div>
   </div>
 
-  <script>
-    (async function bootstrapDaqViews() {
-      const layout = document.getElementById('appLayout');
-      const viewFiles = [
-        'views/monitor.html?v=20261119-1',
-        'views/sonication.html?v=20261119-1',
-        'views/scope.html?v=20261119-1',
-        'views/bode.html?v=20261119-4',
-        'views/finder.html?v=20261119-2',
-        'views/matching.html?v=20261125-1',
-        'views/calibration.html?v=20261119-1'
-      ];
-      const scripts = [
-        'assets/libs/echart/echarts.min.js',
-        'js/signalr.js',
-        'js/configuration.js?v=20261119-16',
-        'js/app.js?v=20261119-31',
-        'js/capacitor-matching.js?v=20261125-1',
-        'js/capacitor-matching-ui.js?v=20261125-1',
-        'js/sidebar-nav.js?v=20261119-3'
-      ];
-      try {
-        const fragments = await Promise.all(viewFiles.map(async (url) => {
-          const res = await fetch(url, { cache: 'no-store' });
-          if (!res.ok) throw new Error('Failed to load ' + url + ' (HTTP ' + res.status + ')');
-          return res.text();
-        }));
-        layout.innerHTML = fragments.join('\n');
-        for (const src of scripts) {
-          await new Promise((resolve, reject) => {
-            const s = document.createElement('script');
-            s.src = src;
-            s.async = false;
-            s.onload = resolve;
-            s.onerror = () => reject(new Error('Failed to load script ' + src));
-            document.body.appendChild(s);
-          });
-        }
-      } catch (err) {
-        layout.innerHTML = '<section class="panel status-panel"><h2>UI Load Error</h2><p>' + String(err && err.message || err) + '</p></section>';
-        console.error(err);
-      }
-    })();
-  </script>
+  <script src="js/page-entry.js?v=20261207-4"></script>
 </body>
 </html>

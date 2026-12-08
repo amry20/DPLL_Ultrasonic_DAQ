@@ -34,6 +34,12 @@ function trial(cap,id) {
     return {target:f,currentMa:1000*norm(c),phaseDeg:-Math.atan2(c[1],c[0])*180/Math.PI,valid:true};});
   return {id,modelVersion:2,capacitanceNf:cap,ctCompensationNf:1.33,condition:'fixed setup',signature:'fixed acquisition',phaseSource:1,savedAt:'2026-11-19T12:00:00Z',points};
 }
+test('matching setting saves the latest typed value before blur',()=>{
+  const f=fixture();
+  f.e('matchGridCount').value='21';
+  f.e('matchGridCount').dispatchEvent({type:'input'});
+  assert.equal(fixture(f.storage).e('matchGridCount').value,'21');
+});
 test('shipped advisor attaches controls, persists A-B-C-A and verifies a fresh trial without a device connection',async()=>{
   const f=fixture();
   for(const [c,id] of [[0,'a'],[2,'b'],[5,'c'],[0,'repeat']]) {f.context.nextRun=trial(c,id);await f.click('matchSave');}

@@ -13,11 +13,11 @@
       <div class="config-grid bode-grid">
         <div class="field">
           <label for="bodeStartFreqInput">Start Frequency <span class="unit">(Hz)</span></label>
-          <input id="bodeStartFreqInput" type="number" min="1000" max="500000" step="10" value="27000" />
+          <input id="bodeStartFreqInput" type="number" min="1000" max="100000" step="10" value="27000" />
         </div>
         <div class="field">
           <label for="bodeStopFreqInput">Stop Frequency <span class="unit">(Hz)</span></label>
-          <input id="bodeStopFreqInput" type="number" min="1000" max="500000" step="10" value="30000" />
+          <input id="bodeStopFreqInput" type="number" min="1000" max="100000" step="10" value="30000" />
         </div>
         <div class="field">
           <label for="bodeStepFreqInput">Step Size <span class="unit">(Hz)</span></label>
@@ -49,6 +49,7 @@
         <button id="downloadBodeCsvBtn" class="btn btn-success" disabled>💾 Download CSV</button>
         <button id="clearBodeBtn" class="btn btn-ghost" disabled>Clear</button>
       </div>
+      <p id="bodeInputError" class="cal-validation" role="alert" hidden></p>
 
       <div class="cal-progress-wrapper" id="bodeProgressWrapper" hidden>
         <div class="cal-progress-header">

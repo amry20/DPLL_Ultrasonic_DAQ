@@ -1,14 +1,15 @@
 <!-- ======================= Frequency Calibration & Sweep ======================= -->
     <section class="panel cal-panel" id="calibrationPanel" data-view="calibration">
       <div class="panel-head">
-        <h2>Frequency Calibration &amp; Sweep</h2>
+        <h2>Frequency Sweep QA Record</h2>
         <div class="cal-status-badge">
           <span class="chip" id="calStatusChip">Idle</span>
         </div>
       </div>
       <p class="cal-help">
-        Perform automated frequency sweeping across a specified range. At each step, the generator is commanded, allowed to settle, and the measured system frequency is captured to compute deviation and error. Results can be downloaded as a CSV file.
+        Set manual DDS targets and record REF-input telemetry after each settle period. REF frequency is not a direct DDS-output measurement. Use an independently verified measurement setup before comparing them. This is a QA record, not a calibration certificate. The loop is not restarted automatically.
       </p>
+      <p class="cal-help">Maximum 2,000 points. Missing telemetry is marked "No data", never reported as 0 Hz. No PASS/FAIL limit is configured.</p>
 
       <div class="config-grid cal-grid">
         <div class="field">
@@ -28,10 +29,11 @@
           <input id="calSettleTimeInput" type="number" min="50" max="10000" step="10" value="200" title="Stabilization wait time after setting frequency before measurement" />
         </div>
       </div>
+      <p id="calValidationMessage" class="cal-validation" role="alert" hidden></p>
 
       <div class="cal-controls">
-        <button id="startCalBtn" class="btn btn-primary" disabled>▶ Start Calibration</button>
-        <button id="stopCalBtn" class="btn btn-danger" hidden>⏹ Stop Calibration</button>
+        <button id="startCalBtn" class="btn btn-primary" disabled>▶ Start Sweep</button>
+        <button id="stopCalBtn" class="btn btn-danger" hidden>⏹ Stop Sweep</button>
         <button id="downloadCalCsvBtn" class="btn btn-success" disabled>💾 Download CSV</button>
         <button id="clearCalBtn" class="btn btn-ghost" disabled>Clear Results</button>
       </div>
@@ -39,12 +41,13 @@
       <div class="cal-progress-wrapper" id="calProgressWrapper" hidden>
         <div class="cal-progress-header">
           <span id="calProgressText">Step 0 of 0 (0%)</span>
-          <span id="calLiveStats" class="mono">Target: — | Measured: — | Dev: —</span>
+          <span id="calLiveStats" class="mono">Target: — | REF input: — | Difference: —</span>
         </div>
-        <div class="cal-progress-bar">
+        <div class="cal-progress-bar" id="calProgressBar" role="progressbar" aria-label="Frequency sweep progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
           <div class="cal-progress-fill" id="calProgressFill" style="width: 0%;"></div>
         </div>
       </div>
+      <p id="calSummary" class="cal-summary" aria-live="polite">No sweep recorded.</p>
 
       <div class="cal-table-container">
         <table class="cal-table" id="calTable">
@@ -52,15 +55,15 @@
             <tr>
               <th>#</th>
               <th>Target Freq (Hz)</th>
-              <th>Measured Freq (Hz)</th>
-              <th>Deviation (Hz)</th>
-              <th>Error (%)</th>
+              <th>REF Input Freq (Hz)</th>
+              <th>REF − Target (Hz)</th>
+              <th>REF − Target (%)</th>
               <th>Settle (ms)</th>
               <th>Status</th>
             </tr>
           </thead>
           <tbody id="calTableBody">
-            <tr class="cal-empty-row"><td colspan="7">No calibration data yet. Click "Start Calibration" to run sweep.</td></tr>
+            <tr class="cal-empty-row"><td colspan="7">No sweep data yet. Click "Start Sweep" to begin.</td></tr>
           </tbody>
         </table>
       </div>

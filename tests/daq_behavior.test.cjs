@@ -48,7 +48,7 @@ function fixture(cfg = configuration()) {
     return elements.get(id);
   }
   const context = vm.createContext({
-    DpllConfig, performance: { now: () => 0 }, setInterval() {}, setTimeout() {},
+    DpllConfig, performance: { now: () => 0 }, setInterval: () => 1, clearInterval() {}, setTimeout() {},
     signalR: { HubConnectionState: { Connected: 'Connected' } },
     document: { getElementById: element, createElement: () => element('log-entry') },
     recordLog: (level, message) => logs.push({ level, message }),
@@ -255,8 +255,9 @@ test('zero lock threshold is rejected before sending a setter the firmware would
   assert.match(f.logs.at(-1).message, /LockThresholdNs/);
 });
 
-test('frequency calibration sweep steps through target range, records deviation, and produces results', async () => {
+test('frequency calibration sweep records missing fresh telemetry instead of a false measurement', async () => {
   let virtualTime = 0;
+  let exportedBlob;
   const elements = new Map();
   const calls = [];
   const logs = [];
@@ -267,7 +268,9 @@ test('frequency calibration sweep steps through target range, records deviation,
         get value() { return value; }, set value(v) { value = String(v); },
         textContent: '', hidden: false, disabled: false, className: '', dataset: {}, style: {},
         listeners: {}, classList: { toggle() {}, add() {}, remove() {} },
+        setAttribute() {},
         addEventListener(type, handler) { this.listeners[type] = handler; },
+        click() {},
         appendChild() {}, removeChild() {}, replaceChildren() {},
         insertRow() { return { insertCell() { return { textContent: '' }; } }; },
         querySelector() { return null; },
@@ -280,6 +283,11 @@ test('frequency calibration sweep steps through target range, records deviation,
     performance: { now: () => (virtualTime += 50) },
     setInterval() {},
     setTimeout: (fn) => fn(),
+    Blob,
+    URL: {
+      createObjectURL(blob) { exportedBlob = blob; return 'blob:test'; },
+      revokeObjectURL() {}
+    },
     signalR: { HubConnectionState: { Connected: 'Connected' } },
     document: {
       getElementById: element,
@@ -303,7 +311,7 @@ test('frequency calibration sweep steps through target range, records deviation,
   element('calStepFreqInput').value = '1000';
   element('calSettleTimeInput').value = '50';
 
-  // Simulate telemetry returning measured frequency with slight offset
+  // A pre-sweep status frame must not be reused as a fresh measurement.
   run(`
     state.telemetry = { ReferenceFrequencyHz: 20000.5, PhaseErrorNs: 0, DACVoltage_V: 1.65, LockStatus: 3 };
   `);
@@ -323,8 +331,48 @@ test('frequency calibration sweep steps through target range, records deviation,
   assert.equal(results[0].target, 20000);
   assert.equal(results[1].target, 21000);
   assert.equal(results[2].target, 22000);
+  assert.equal(results[0].status, 'NO_DATA');
+  assert.equal(results[0].measured, null);
+  assert.equal(results[0].sampleCount, 0);
   assert.equal(element('downloadCalCsvBtn').disabled, false);
-  assert.match(logs.at(-1).message, /Calibration completed successfully/);
+  assert.match(logs.at(-1).message, /Review missing telemetry/);
+
+  element('calStartFreqInput').value = '1000';
+  run('onDownloadCalibrationCsv()');
+  const csv = await exportedBlob.text();
+  assert.match(csv, /# Target Range: 20000 Hz - 22000 Hz/);
+  assert.match(csv, /REF input frequency is not a direct DDS output measurement/);
+  assert.match(csv, /Reference_Input_Frequency_Hz,Reference_Minus_Target_Hz/);
+  assert.match(csv, /1,20000\.00,,,,50,0,NO_DATA/);
+
+  // A rejected frequency command must not produce a measurement for that step.
+  context.hubInvoke = async (method) => {
+    if (method === 'SetManualFrequency') throw new Error('device rejected frequency');
+    return true;
+  };
+  await run('startCalibrationSweep()');
+  assert.equal(run('calState.results.length'), 0);
+  assert.equal(run('calState.runStatus'), 'stopped');
+  assert.match(element('calValidationMessage').textContent, /device rejected frequency/);
+  assert.equal(element('calValidationMessage').hidden, false);
+  assert.match(logs.at(-1).message, /device rejected frequency/);
+});
+
+test('frequency calibration rejects excessive or invalid plans before hardware writes', async () => {
+  const f = fixture();
+  f.element('calStartFreqInput').value = '1000';
+  f.element('calStopFreqInput').value = '500000';
+  f.element('calStepFreqInput').value = '1';
+  f.element('calSettleTimeInput').value = '50';
+  await f.run('startCalibrationSweep()');
+  assert.equal(f.calls.filter(c => c.method === 'SetManualFrequency').length, 0);
+  assert.match(f.element('calValidationMessage').textContent, /limit is 2,000/);
+  assert.equal(f.element('calValidationMessage').hidden, false);
+
+  f.element('calStepFreqInput').value = '0';
+  await f.run('startCalibrationSweep()');
+  assert.match(f.element('calValidationMessage').textContent, /Step size/);
+  assert.equal(f.calls.filter(c => c.method === 'SetManualFrequency').length, 0);
 });
 
 test('pulse sonication controller starts, stops, and handles live status frames', async () => {
@@ -338,10 +386,12 @@ test('pulse sonication controller starts, stops, and handles live status frames'
 
   // Test Start Sonication click
   await f.element('startSonicBtn').listeners.click();
-  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls.length, 2);
   assert.equal(f.calls[0].method, 'StartSonication');
   assert.equal(f.calls[0].patch, 150);
   assert.deepEqual(f.calls[0].extra, [250, 5]);
+  assert.equal(f.calls[1].method, 'TriggerAdcSnapshot');
+  assert.equal(f.element('scopeContinuousCheck').checked, true);
 
   // Simulate active ON status frame
   f.run('onSonicationStatus({ state: 1, currentCycle: 1, targetCycles: 5, remainingMs: 120, elapsedMs: 30 })');
@@ -357,14 +407,59 @@ test('pulse sonication controller starts, stops, and handles live status frames'
 
   // Test Stop Sonication click
   await f.element('stopSonicBtn').listeners.click();
-  assert.equal(f.calls.length, 2);
-  assert.equal(f.calls[1].method, 'StopSonication');
+  assert.equal(f.calls.length, 3);
+  assert.equal(f.calls[2].method, 'StopSonication');
 
   // Simulate IDLE status frame
   f.run('onSonicationStatus({ state: 0, currentCycle: 0, targetCycles: 5, remainingMs: 0, elapsedMs: 2000 })');
   assert.equal(f.element('sonicStatusChip').textContent, 'IDLE');
   assert.equal(f.element('startSonicBtn').disabled, false);
   assert.equal(f.element('stopSonicBtn').disabled, true);
+  assert.equal(f.element('scopeContinuousCheck').checked, false);
+});
+
+test('sonication requires explicit cycle count and stays disabled offline', async () => {
+  const f = fixture();
+  f.element('sonicOnTimeInput').value = '150';
+  f.element('sonicRestTimeInput').value = '250';
+  f.element('sonicCyclesInput').value = '';
+  await f.element('startSonicBtn').listeners.click();
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.element('sonicInputError').hidden, false);
+  assert.match(f.element('sonicInputError').textContent, /Cycles/);
+
+  f.element('sonicCyclesInput').value = '0';
+  await f.element('startSonicBtn').listeners.click();
+  const startCall = f.calls.find(c => c.method === 'StartSonication');
+  assert.deepEqual(startCall.extra, [250, 0]);
+
+  f.run('onConnectionState(0, null)');
+  f.run('onSonicationStatus({ state: 0, currentCycle: 0, targetCycles: 0, remainingMs: 0, elapsedMs: 0 })');
+  assert.equal(f.element('startSonicBtn').disabled, true);
+  const count = f.calls.length;
+  await f.element('startSonicBtn').listeners.click();
+  assert.equal(f.calls.length, count);
+});
+
+test('Bode rejects server-incompatible limits and retries a failed stop', async () => {
+  const f = fixture(configuration({ DdsMaxFreq: 150000 }));
+  assert.equal(f.element('bodeStopFreqInput').value, '100000');
+  f.element('bodeStartFreqInput').value = '27000';
+  f.element('bodeStopFreqInput').value = '120000';
+  f.element('bodeStepFreqInput').value = '100';
+  f.element('bodePulseOnInput').value = '60';
+  f.element('bodeRestGapInput').value = '150';
+  await f.run('startBodeSweep()');
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.element('bodeInputError').hidden, false);
+  assert.match(f.element('bodeInputError').textContent, /100000 Hz/);
+
+  f.run('bodeState.running = true');
+  f.context.hubInvoke = async () => { throw new Error('stop rejected'); };
+  await f.run('stopBodeSweep()');
+  assert.equal(f.element('stopBodeBtn').disabled, false);
+  assert.match(f.element('bodeProgressText').textContent, /Retry Stop Sweep/);
+  assert.match(f.logs.at(-1).message, /stop rejected/);
 });
 
 test('bode phase response sweep invokes StartBodeSweep, plots points in deg/ns, and detects crossings', async () => {

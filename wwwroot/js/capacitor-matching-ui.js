@@ -189,10 +189,13 @@
     download(`capacitor_matching_analysis_${stamp()}.csv`,[...comments,...rows].join('\r\n'),'text/csv;charset=utf-8');
   }));
   $('matchClear').addEventListener('click',handle(()=>{runs=[];verifications=[];invalidate();renderRuns();persist();status('Capacitor session cleared. Phase/fine sweep plots are unchanged.');}));
-  for(const id of settingIds) $(id).addEventListener('change',()=>{
-    // Installed C and condition can change for the next independent verification.
-    if(!['matchCapNf','matchCondition','matchGridStart','matchGridStop','matchGridCount'].includes(id)) invalidate();persist();
-  });
+  for(const id of settingIds) {
+    $(id).addEventListener('input',persist);
+    $(id).addEventListener('change',()=>{
+      // Installed C and condition can change for the next independent verification.
+      if(!['matchCapNf','matchCondition','matchGridStart','matchGridStop','matchGridCount'].includes(id)) invalidate();persist();
+    });
+  }
   try {const saved=localStorage.getItem(key);if(saved){const s=checkSession(JSON.parse(saved));runs=s.runs;loadSettings(s.settings);verifications=cleanHistory(s.verifications);}
     else if(localStorage.getItem('dpll.capacitorMatching.v1')) status('Earlier advisor data is preserved but uses the old CT model. Confirm each actual C1 and re-import its phase CSV; C2 stays fixed.','error');
   }catch(_){status('Saved capacitor session could not be loaded. Import a previously exported JSON session.','error');}

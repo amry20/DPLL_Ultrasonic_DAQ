@@ -38,7 +38,7 @@ The connection badge shows `ONLINE · COM9` when the link is up. The port reconn
 Publish the complete application using the Windows profile:
 
 ```powershell
-dotnet publish -p:PublishProfile=Windows-x64
+dotnet publish DPLL_Ultrasonic_Freq_Tracking_DAQ.csproj -c Release --runtime win-x64 -o App -p:PublishProfile=Windows-x64 -p:DebugType=none -p:DebugSymbols=false
 ```
 
 The output is written to `App/` and requires the .NET 10 ASP.NET Core runtime.
@@ -136,6 +136,8 @@ GET responses (firmware→host) mirror the same payloads; the app folds them int
 
 ## Web UI
 
+Each sidebar tool has a direct HTML URL: `monitor.html`, `sonication.html`, `scope.html`, `bode.html`, `finder.html`, `matching.html`, and `calibration.html`. `all.html` displays every tool; `index.html` remains the default monitor entry. The entry documents reuse the shell in `index.html` and their respective `wwwroot/views/*.html` fragments. The current shared `app.js` still initializes cross-tool controls, so each page loads supporting fragments before hiding unrelated panels. Navigating between pages reloads the browser UI and its SignalR connection.
+
 - **Live Status** — frequency (Hz), phase error (ns), DAC voltage (V), loop period, lock badge (NO REF / WAIT ZCD / TRACK / LOCK), stale-phase and manual-mode flags.
 - **Trends** — three scrolling ECharts line charts (600 points each ≈ 6 s at 100 Hz, LTTB downsampled), live sample-rate chip, pause/clear, plus **Start logging / Stop logging** buttons that record raw telemetry to CSV.
 - **Controller** — edit Kp/Ki/Kd/center/target/slew/loop/lock threshold/lock hold cycles/lock memory timeout/stream period/signal-loss behavior, **Apply configuration**, **Reset loop**, **Run loop**, **Shutdown (0 V)**, plus a manual DAC slider.
@@ -159,6 +161,14 @@ CSV columns:
 | `IsLocked` | 1 when locked |
 
 The file is written with `AutoFlush` — safe to copy/read while recording. Logging is a singleton server-side service (`CsvLoggerService`), so a session survives browser refreshes.
+
+---
+
+### Frequency Sweep QA record
+
+The **Frequency Sweep QA** tool sends manual DDS frequency targets and records fresh `ReferenceFrequencyHz` telemetry after each settle period. This telemetry measures the **REF input**, not the DDS output directly. Do not interpret the displayed difference as DDS frequency error without an independently verified measurement setup. Starting a sweep enters manual frequency mode; it does not restart the DPLL loop when finished.
+
+The sweep accepts 1,000–500,000 Hz targets, 1–50,000 Hz steps, 50–10,000 ms settle time, and at most 2,000 points. Each point waits up to 1 second for fresh telemetry. Missing samples are recorded as `NO_DATA`, not `0 Hz`. The CSV captures the run settings, timestamps, completion status, sample count, and REF-minus-target difference. It has **no PASS/FAIL decision** or calibration-certificate status because no tolerance or reference instrument is defined. Verify wiring, instrumentation, and safety before any hardware run.
 
 ---
 

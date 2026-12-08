@@ -153,12 +153,16 @@ const els = {
   calProgressText: $('calProgressText'),
   calLiveStats: $('calLiveStats'),
   calProgressFill: $('calProgressFill'),
+  calProgressBar: $('calProgressBar'),
+  calValidationMessage: $('calValidationMessage'),
+  calSummary: $('calSummary'),
   calTable: $('calTable'),
   calTableBody: $('calTableBody'),
   sonicOnTimeInput: $('sonicOnTimeInput'),
   sonicRestTimeInput: $('sonicRestTimeInput'),
   sonicCyclesInput: $('sonicCyclesInput'),
   sonicCalcDisplay: $('sonicCalcDisplay'),
+  sonicInputError: $('sonicInputError'),
   startSonicBtn: $('startSonicBtn'),
   stopSonicBtn: $('stopSonicBtn'),
   sonicStatusChip: $('sonicStatusChip'),
@@ -172,6 +176,7 @@ const els = {
   bodePulseOnInput: $('bodePulseOnInput'),
   bodeRestGapInput: $('bodeRestGapInput'),
   bodeCalcDisplay: $('bodeCalcDisplay'),
+  bodeInputError: $('bodeInputError'),
   startBodeBtn: $('startBodeBtn'),
   trueResonanceFinderBtn: $('trueResonanceFinderBtn'),
   trueResonanceFinderStatus: $('trueResonanceFinderStatus'),
@@ -307,8 +312,9 @@ function onTelemetry(t) {
   updateStatus(t);
   updateCharts(t);
 
-  if (calState.running && typeof t.ReferenceFrequencyHz === 'number') {
+  if (calState.running && Number.isFinite(t.ReferenceFrequencyHz) && t.ReferenceFrequencyHz > 0) {
     calState.samples.push(t.ReferenceFrequencyHz);
+    if (calState.samples.length > 20) calState.samples.shift();
   }
 
   if (!state.paused && state.sampleCount % 25 === 0) {
@@ -366,7 +372,7 @@ function onConfiguration(cfg) {
     els.bodeStartFreqInput.value = cfg.DdsMinFreq;
   }
   if (els.bodeStopFreqInput && cfg.DdsMaxFreq !== undefined && !els.bodeStopFreqInput.dataset.userEdited) {
-    els.bodeStopFreqInput.value = cfg.DdsMaxFreq;
+    els.bodeStopFreqInput.value = Math.min(cfg.DdsMaxFreq, 100000);
   }
   updateBodeCalcDisplay();
   if (els.manualDdsSlider && cfg.DdsMinFreq !== undefined && cfg.DdsMaxFreq !== undefined) {
@@ -460,6 +466,11 @@ function onConnectionState(code, port) {
 
 function setUiConnected(connected) {
   state.connected = connected;
+  if (!connected && els.scopeContinuousCheck?.checked) {
+    els.scopeContinuousCheck.checked = false;
+    toggleContinuousScope();
+    sonicRun.startedScope = false;
+  }
   updateConfigControls();
   els.saveCfgBtn.disabled = !connected;
   els.loadCfgBtn.disabled = !connected;
@@ -473,6 +484,8 @@ function setUiConnected(connected) {
   els.startLogBtn.disabled = !connected || state.logging;
   if (els.startCalBtn) els.startCalBtn.disabled = !connected || calState.running;
   if (els.startBodeBtn) els.startBodeBtn.disabled = !connected || bodeState.running;
+  if (els.startSonicBtn) els.startSonicBtn.disabled = !connected || lastSonicState === 1 || lastSonicState === 2;
+  if (els.stopSonicBtn) els.stopSonicBtn.disabled = !connected || (lastSonicState !== 1 && lastSonicState !== 2);
   if (!connected && calState.running) {
     stopCalibrationSweep();
   }
@@ -1157,7 +1170,56 @@ const calState = {
   aborting: false,
   results: [],
   samples: [],
+  runConfig: null,
+  runStatus: 'idle',
 };
+
+const MAX_CAL_POINTS = 2000;
+
+function getCalibrationPlan(startFreq, stopFreq, stepSize, settleTime) {
+  if (![startFreq, stopFreq, stepSize, settleTime].every(Number.isFinite)) {
+    return { error: 'Enter all sweep values as numbers.' };
+  }
+  if (![startFreq, stopFreq, stepSize, settleTime].every(Number.isInteger)) {
+    return { error: 'Sweep values must be whole numbers.' };
+  }
+  if (startFreq < 1000 || stopFreq > 500000 || stopFreq < startFreq) {
+    return { error: 'Frequency range must be ascending and within 1,000–500,000 Hz.' };
+  }
+  if (stepSize < 1 || stepSize > 50000) {
+    return { error: 'Step size must be 1–50,000 Hz.' };
+  }
+  if (settleTime < 50 || settleTime > 10000) {
+    return { error: 'Settle time must be 50–10,000 ms.' };
+  }
+  const total = Math.floor((stopFreq - startFreq) / stepSize) + 1;
+  if (total > MAX_CAL_POINTS) {
+    return { error: `Sweep would create ${total.toLocaleString()} points. Increase step size; limit is ${MAX_CAL_POINTS.toLocaleString()}.` };
+  }
+  return { startFreq, stopFreq, stepSize, settleTime, total };
+}
+
+function setCalibrationError(message) {
+  if (!els.calValidationMessage) return;
+  els.calValidationMessage.textContent = message;
+  els.calValidationMessage.hidden = !message;
+}
+
+function setCalibrationProgress(completed, total) {
+  const pct = total ? Math.round((completed / total) * 100) : 0;
+  if (els.calProgressText) els.calProgressText.textContent = `Step ${completed} of ${total} (${pct}%)`;
+  if (els.calProgressFill) els.calProgressFill.style.width = `${pct}%`;
+  if (els.calProgressBar) els.calProgressBar.setAttribute('aria-valuenow', String(pct));
+}
+
+function updateCalibrationSummary() {
+  if (!els.calSummary) return;
+  const missing = calState.results.filter(item => item.status === 'NO_DATA').length;
+  const measured = calState.results.length - missing;
+  els.calSummary.textContent = calState.results.length
+    ? `${calState.runStatus === 'complete' ? 'Sweep complete' : 'Sweep stopped'} · ${measured} measured · ${missing} without telemetry · ${calState.results.length} total. No PASS/FAIL limit configured.`
+    : 'No sweep recorded.';
+}
 
 function setCalBadge(status) {
   if (!els.calStatusChip) return;
@@ -1185,11 +1247,14 @@ function clearCalibrationResults() {
   if (calState.running) return;
   calState.results = [];
   calState.samples = [];
+  calState.runConfig = null;
+  calState.runStatus = 'idle';
   if (els.calTableBody) els.calTableBody.innerHTML = '';
   if (els.calProgressWrapper) els.calProgressWrapper.hidden = true;
-  if (els.calProgressFill && els.calProgressFill.style) els.calProgressFill.style.width = '0%';
-  if (els.calProgressText) els.calProgressText.textContent = 'Step 0 of 0 (0%)';
-  if (els.calLiveStats) els.calLiveStats.textContent = 'Target: — | Measured: — | Dev: —';
+  setCalibrationProgress(0, 0);
+  setCalibrationError('');
+  updateCalibrationSummary();
+  if (els.calLiveStats) els.calLiveStats.textContent = 'Target: — | REF input: — | Difference: —';
   if (els.downloadCalCsvBtn) els.downloadCalCsvBtn.disabled = true;
   if (els.clearCalBtn) els.clearCalBtn.disabled = true;
   setCalBadge('idle');
@@ -1200,20 +1265,18 @@ function renderCalTableRow(item) {
   if (!els.calTableBody) return;
   const tr = document.createElement('tr');
 
-  const devClass = Math.abs(item.deviation) <= 2 ? 'cal-dev-good'
-                 : Math.abs(item.deviation) <= 10 ? 'cal-dev-warn'
-                 : 'cal-dev-bad';
-
-  const sign = item.deviation > 0 ? '+' : '';
-  const errSign = item.errorPct > 0 ? '+' : '';
+  const hasData = item.status === 'MEASURED';
+  const sign = hasData && item.deviation > 0 ? '+' : '';
+  const errSign = hasData && item.errorPct > 0 ? '+' : '';
 
   tr.innerHTML = `
     <td>${item.step}</td>
     <td class="mono">${fmt(item.target, 2)}</td>
-    <td class="mono">${fmt(item.measured, 2)}</td>
-    <td class="mono ${devClass}">${sign}${fmt(item.deviation, 2)}</td>
-    <td class="mono ${devClass}">${errSign}${fmt(item.errorPct, 4)}%</td>
+    <td class="mono ${hasData ? '' : 'cal-no-data'}">${hasData ? fmt(item.measured, 2) : '—'}</td>
+    <td class="mono">${hasData ? sign + fmt(item.deviation, 2) : '—'}</td>
+    <td class="mono">${hasData ? errSign + fmt(item.errorPct, 4) + '%' : '—'}</td>
     <td class="mono">${item.settleTimeMs}</td>
+    <td class="${hasData ? '' : 'cal-no-data'}">${hasData ? 'Measured' : 'No data'}</td>
   `;
 
   els.calTableBody.appendChild(tr);
@@ -1229,44 +1292,36 @@ async function startCalibrationSweep() {
     return;
   }
 
-  const startFreq = parseFloat(els.calStartFreqInput ? els.calStartFreqInput.value : 0);
-  const stopFreq = parseFloat(els.calStopFreqInput ? els.calStopFreqInput.value : 0);
-  const stepSize = parseFloat(els.calStepFreqInput ? els.calStepFreqInput.value : 0);
-  const settleTime = parseInt(els.calSettleTimeInput ? els.calSettleTimeInput.value : 0, 10);
-
-  if (isNaN(startFreq) || startFreq <= 0) {
-    log('error', 'Calibration Error: Start frequency must be positive');
+  const plan = getCalibrationPlan(
+    Number(els.calStartFreqInput?.value), Number(els.calStopFreqInput?.value),
+    Number(els.calStepFreqInput?.value), Number(els.calSettleTimeInput?.value)
+  );
+  if (plan.error) {
+    setCalibrationError(plan.error);
+    log('error', `Calibration Error: ${plan.error}`);
     return;
   }
-  if (isNaN(stopFreq) || stopFreq < startFreq) {
-    log('error', 'Calibration Error: Stop frequency must be >= Start frequency');
-    return;
-  }
-  if (isNaN(stepSize) || stepSize <= 0) {
-    log('error', 'Calibration Error: Step size must be positive');
-    return;
-  }
-  if (isNaN(settleTime) || settleTime < 50) {
-    log('error', 'Calibration Error: Settle time must be at least 50 ms');
-    return;
-  }
-
-  const points = [];
-  for (let f = startFreq; f <= stopFreq + 1e-4; f += stepSize) {
-    points.push(Math.round(f * 100) / 100);
-  }
-  if (points.length === 0) {
-    log('error', 'Calibration Error: No frequency steps calculated');
-    return;
-  }
+  setCalibrationError('');
+  const { startFreq, stopFreq, stepSize, settleTime, total } = plan;
 
   calState.running = true;
   calState.aborting = false;
   calState.results = [];
   calState.samples = [];
+  calState.runConfig = {
+    startFreq, stopFreq, stepSize, settleTime, total,
+    startedAt: new Date().toISOString(),
+    generatorSource: state.config?.GeneratorSource,
+    refCompEnabled: state.config?.RefCompEnabled,
+    refResistanceOhms: state.config?.RefResistanceOhms,
+    refCapacitanceNf: state.config?.RefCapacitanceNf
+  };
+  calState.runStatus = 'running';
 
   if (els.calTableBody) els.calTableBody.innerHTML = '';
   if (els.calProgressWrapper) els.calProgressWrapper.hidden = false;
+  setCalibrationProgress(0, total);
+  if (els.calSummary) els.calSummary.textContent = 'Sweep running. Waiting for fresh telemetry after each settle period.';
   if (els.startCalBtn) els.startCalBtn.hidden = true;
   if (els.stopCalBtn) {
     els.stopCalBtn.hidden = false;
@@ -1280,9 +1335,7 @@ async function startCalibrationSweep() {
   if (els.calSettleTimeInput) els.calSettleTimeInput.disabled = true;
 
   setCalBadge('running');
-  log('info', `Starting frequency calibration: ${points.length} steps (${startFreq} Hz → ${stopFreq} Hz, step: ${stepSize} Hz, settle: ${settleTime} ms)`);
-
-  const total = points.length;
+  log('info', `Starting frequency sweep: ${total} steps (${startFreq} Hz → ${stopFreq} Hz, step: ${stepSize} Hz, settle: ${settleTime} ms)`);
 
   try {
     for (let i = 0; i < total; i++) {
@@ -1291,22 +1344,15 @@ async function startCalibrationSweep() {
         break;
       }
 
-      const targetFreq = points[i];
+      const targetFreq = startFreq + i * stepSize;
       const stepNum = i + 1;
-      const pct = Math.round((stepNum / total) * 100);
-
-      if (els.calProgressText) {
-        els.calProgressText.textContent = `Step ${stepNum} of ${total} (${pct}%)`;
-      }
-      if (els.calProgressFill && els.calProgressFill.style) {
-        els.calProgressFill.style.width = `${pct}%`;
-      }
 
       calState.samples = [];
 
       try {
-        await call('SetManualFrequency', targetFreq);
+        await connection.invoke('SetManualFrequency', targetFreq);
       } catch (err) {
+        setCalibrationError(`Could not set ${targetFreq} Hz: ${err.message || err}`);
         log('error', `Failed to set manual frequency ${targetFreq} Hz: ${err.message}`);
         break;
       }
@@ -1322,17 +1368,20 @@ async function startCalibrationSweep() {
         break;
       }
 
-      let measuredFreq = 0;
-      if (calState.samples.length > 0) {
-        const slice = calState.samples.slice(-5);
-        const sum = slice.reduce((a, b) => a + b, 0);
-        measuredFreq = sum / slice.length;
-      } else if (state.telemetry && typeof state.telemetry.ReferenceFrequencyHz === 'number') {
-        measuredFreq = state.telemetry.ReferenceFrequencyHz;
+      // Discard settle-period telemetry. Only samples arriving after settling count.
+      calState.samples = [];
+      const sampleStart = performance.now();
+      while (calState.samples.length < 3 && performance.now() - sampleStart < 1000) {
+        if (calState.aborting || !state.connected) break;
+        await new Promise(r => setTimeout(r, 20));
       }
+      if (calState.aborting || !state.connected) break;
 
-      const deviation = measuredFreq - targetFreq;
-      const errorPct = targetFreq !== 0 ? (deviation / targetFreq) * 100 : 0;
+      const samples = calState.samples.slice(-5);
+      const measuredFreq = samples.length
+        ? samples.reduce((sum, value) => sum + value, 0) / samples.length : null;
+      const deviation = measuredFreq === null ? null : measuredFreq - targetFreq;
+      const errorPct = deviation === null ? null : (deviation / targetFreq) * 100;
 
       const item = {
         step: stepNum,
@@ -1340,25 +1389,33 @@ async function startCalibrationSweep() {
         measured: measuredFreq,
         deviation: deviation,
         errorPct: errorPct,
+        status: measuredFreq === null ? 'NO_DATA' : 'MEASURED',
+        sampleCount: samples.length,
         settleTimeMs: settleTime,
         timestamp: new Date().toISOString()
       };
 
       calState.results.push(item);
       renderCalTableRow(item);
+      setCalibrationProgress(stepNum, total);
 
       if (els.calLiveStats) {
-        const sign = deviation > 0 ? '+' : '';
-        const errSign = errorPct > 0 ? '+' : '';
-        els.calLiveStats.textContent = `Target: ${fmt(targetFreq, 2)} Hz | Measured: ${fmt(measuredFreq, 2)} Hz | Dev: ${sign}${fmt(deviation, 2)} Hz (${errSign}${fmt(errorPct, 4)}%)`;
+        const sign = deviation !== null && deviation > 0 ? '+' : '';
+        const errSign = errorPct !== null && errorPct > 0 ? '+' : '';
+        els.calLiveStats.textContent = measuredFreq === null
+          ? `Target: ${fmt(targetFreq, 2)} Hz | No fresh REF telemetry`
+          : `Target: ${fmt(targetFreq, 2)} Hz | REF input: ${fmt(measuredFreq, 2)} Hz | Difference: ${sign}${fmt(deviation, 2)} Hz (${errSign}${fmt(errorPct, 4)}%)`;
       }
     }
   } catch (err) {
     log('error', `Calibration sweep encountered error: ${err.message}`);
   } finally {
     const wasAborted = calState.aborting || calState.results.length < total;
+    calState.runStatus = wasAborted ? 'stopped' : 'complete';
+    if (calState.runConfig) calState.runConfig.endedAt = new Date().toISOString();
     calState.running = false;
     calState.aborting = false;
+    updateCalibrationSummary();
 
     if (els.startCalBtn) {
       els.startCalBtn.hidden = false;
@@ -1380,7 +1437,7 @@ async function startCalibrationSweep() {
 
     setCalBadge(wasAborted ? 'aborted' : 'complete');
     if (!wasAborted) {
-      log('ok', `Calibration completed successfully (${calState.results.length} points). You can now download the CSV report.`);
+      log('ok', `Sweep completed (${calState.results.length} points). Review missing telemetry before using the CSV report.`);
     }
   }
 }
@@ -1392,13 +1449,13 @@ function stopCalibrationSweep() {
   log('info', 'Stopping calibration sweep…');
 }
 
-function getGeneratorSourceName() {
-  if (!els.generatorSourceInput) return 'Unknown';
-  switch (parseInt(els.generatorSourceInput.value, 10)) {
+function getGeneratorSourceName(source) {
+  if (!Number.isInteger(source)) return 'Unknown';
+  switch (source) {
     case 0: return 'CD4046 / DAC VCO (Source 0)';
     case 1: return 'AD9833 DDS (Source 1)';
     case 2: return 'STM32 TIM1 PWM Dither (Source 2)';
-    default: return `Source ${els.generatorSourceInput.value}`;
+    default: return `Source ${source}`;
   }
 }
 
@@ -1410,26 +1467,36 @@ function onDownloadCalibrationCsv() {
   const now = new Date();
   const timestampStr = now.toISOString().replace(/[:.]/g, '-').slice(0, 19);
   const filename = `frequency_calibration_${timestampStr}.csv`;
+  const run = calState.runConfig;
+  const noDataCount = calState.results.filter(item => item.status === 'NO_DATA').length;
 
   const lines = [
-    `# DPLL Ultrasonic Frequency Calibration Report`,
+    `# DPLL Ultrasonic Frequency Sweep QA Record (not a calibration certificate)`,
+    `# REF input frequency is not a direct DDS output measurement`,
     `# Export Date: ${now.toISOString()}`,
-    `# Generator Source: ${getGeneratorSourceName()}`,
-    `# Reference RC: enabled=${state.config?.RefCompEnabled ?? 'unsupported'}; R=${state.config?.RefResistanceOhms ?? 'N/A'} ohm; C=${state.config?.RefCapacitanceNf ?? 'N/A'} nF; phase correction=+atan(2*pi*f*R*C)`,
-    `# Target Range: ${els.calStartFreqInput ? els.calStartFreqInput.value : ''} Hz - ${els.calStopFreqInput ? els.calStopFreqInput.value : ''} Hz (Step: ${els.calStepFreqInput ? els.calStepFreqInput.value : ''} Hz)`,
-    `# Settle Time: ${els.calSettleTimeInput ? els.calSettleTimeInput.value : ''} ms`,
-    `# Total Steps: ${calState.results.length}`,
-    `Step,Target_Frequency_Hz,Measured_Frequency_Hz,Deviation_Hz,Error_Percent,Settle_Time_ms,Timestamp`
+    `# Run Start: ${run?.startedAt ?? 'N/A'}`,
+    `# Run End: ${run?.endedAt ?? 'N/A'}`,
+    `# Run Status: ${calState.runStatus}`,
+    `# Generator Source: ${getGeneratorSourceName(run?.generatorSource)}`,
+    `# Reference RC: enabled=${run?.refCompEnabled ?? 'unsupported'}; R=${run?.refResistanceOhms ?? 'N/A'} ohm; C=${run?.refCapacitanceNf ?? 'N/A'} nF; phase correction=+atan(2*pi*f*R*C)`,
+    `# Target Range: ${run?.startFreq ?? 'N/A'} Hz - ${run?.stopFreq ?? 'N/A'} Hz (Step: ${run?.stepSize ?? 'N/A'} Hz)`,
+    `# Settle Time: ${run?.settleTime ?? 'N/A'} ms`,
+    `# Planned Steps: ${run?.total ?? 'N/A'}`,
+    `# Recorded Steps: ${calState.results.length}; Missing Telemetry: ${noDataCount}`,
+    `# No PASS/FAIL tolerance configured`,
+    `Step,Target_Frequency_Hz,Reference_Input_Frequency_Hz,Reference_Minus_Target_Hz,Reference_Minus_Target_Percent,Settle_Time_ms,Sample_Count,Status,Timestamp`
   ];
 
   for (const r of calState.results) {
     lines.push([
       r.step,
       r.target.toFixed(2),
-      r.measured.toFixed(2),
-      r.deviation.toFixed(2),
-      r.errorPct.toFixed(4),
+      r.measured === null ? '' : r.measured.toFixed(2),
+      r.deviation === null ? '' : r.deviation.toFixed(2),
+      r.errorPct === null ? '' : r.errorPct.toFixed(4),
       r.settleTimeMs,
+      r.sampleCount,
+      r.status,
       `"${r.timestamp}"`
     ].join(','));
   }
@@ -1462,24 +1529,43 @@ if (els.clearCalBtn) els.clearCalBtn.addEventListener('click', clearCalibrationR
 // ---------------- Pulse Sonication Controller (PA5 Hardware Timer) ----------------
 let lastSonicState = 0;
 
+function readSonicationInput(input, label, min, max) {
+  const raw = input?.value?.trim() ?? '';
+  const value = Number(raw);
+  if (!/^(0|[1-9]\d*)$/.test(raw) || !Number.isSafeInteger(value) || value < min || value > max) {
+    throw new Error(`${label} must be an integer from ${min} to ${max}.`);
+  }
+  return value;
+}
+
 function updateSonicCalcDisplay() {
   if (!els.sonicOnTimeInput || !els.sonicRestTimeInput || !els.sonicCalcDisplay) return;
-  const onMs = Math.max(1, parseInt(els.sonicOnTimeInput.value, 10) || 100);
-  const restMs = Math.max(0, parseInt(els.sonicRestTimeInput.value, 10) || 0);
+  let onMs, restMs;
+  try {
+    onMs = readSonicationInput(els.sonicOnTimeInput, 'ON duration', 1, 3600000);
+    restMs = readSonicationInput(els.sonicRestTimeInput, 'Rest duration', 0, 3600000);
+  } catch {
+    els.sonicCalcDisplay.textContent = 'Enter valid durations';
+    return;
+  }
   const periodMs = onMs + restMs;
   const dutyPct = periodMs > 0 ? ((onMs / periodMs) * 100).toFixed(1) : '100.0';
   els.sonicCalcDisplay.textContent = `${dutyPct}% duty (${periodMs} ms period)`;
 }
 
-if (els.sonicOnTimeInput) els.sonicOnTimeInput.addEventListener('input', updateSonicCalcDisplay);
-if (els.sonicRestTimeInput) els.sonicRestTimeInput.addEventListener('input', updateSonicCalcDisplay);
+for (const input of [els.sonicOnTimeInput, els.sonicRestTimeInput, els.sonicCyclesInput]) {
+  if (input) input.addEventListener('input', () => {
+    if (els.sonicInputError) els.sonicInputError.hidden = true;
+    updateSonicCalcDisplay();
+  });
+}
 
-const sonicRun = { hasRun: false, abortedByUser: false, target: 0, finished: 0 };
+const sonicRun = { hasRun: false, abortedByUser: false, target: 0, finished: 0, startedScope: false };
 
 function onSonicationStatus(status) {
   if (!status) return;
 
-  const state = status.state ?? status.State ?? 0;
+  const sonicState = status.state ?? status.State ?? 0;
   const currentCycle = status.currentCycle ?? status.CurrentCycle ?? 0;
   const targetCycles = status.targetCycles ?? status.TargetCycles ?? 0;
   const remainingMs = status.remainingMs ?? status.RemainingMs ?? 0;
@@ -1488,10 +1574,10 @@ function onSonicationStatus(status) {
   // Update Status Chip
   if (els.sonicStatusChip) {
     els.sonicStatusChip.className = 'chip';
-    if (state === 1) {
+    if (sonicState === 1) {
       els.sonicStatusChip.classList.add('chip-ok');
       els.sonicStatusChip.textContent = 'SONICATION ON';
-    } else if (state === 2) {
+    } else if (sonicState === 2) {
       els.sonicStatusChip.classList.add('chip-warn');
       els.sonicStatusChip.textContent = 'RESTING';
     } else {
@@ -1500,9 +1586,9 @@ function onSonicationStatus(status) {
   }
 
   // Update Buttons
-  const isActive = (state === 1 || state === 2);
-  if (els.startSonicBtn) els.startSonicBtn.disabled = isActive;
-  if (els.stopSonicBtn) els.stopSonicBtn.disabled = !isActive;
+  const isActive = (sonicState === 1 || sonicState === 2);
+  if (els.startSonicBtn) els.startSonicBtn.disabled = !state.connected || isActive;
+  if (els.stopSonicBtn) els.stopSonicBtn.disabled = !state.connected || !isActive;
 
   // Bar = number of FINISHED cycles / total cycles (a cycle = ON + REST).
   // Cycle 3 of 10 running -> 2 finished -> 20%. The bar only moves forward.
@@ -1526,7 +1612,7 @@ function onSonicationStatus(status) {
   if (els.sonicProgressCycleText) {
     if (isActive) {
       els.sonicProgressCycleText.textContent =
-        `Cycle ${currentCycle} / ${targetLabel} \u2014 ${state === 1 ? 'ON' : 'REST'}`;
+        `Cycle ${currentCycle} / ${targetLabel} \u2014 ${sonicState === 1 ? 'ON' : 'REST'}`;
     } else if (sonicRun.hasRun) {
       els.sonicProgressCycleText.textContent = sonicRun.abortedByUser
         ? `Aborted \u2014 ${sonicRun.finished} / ${targetLabel} cycles done`
@@ -1554,34 +1640,62 @@ function onSonicationStatus(status) {
       els.sonicProgressFill.classList.add('continuous');
       els.sonicProgressFill.style.width = '100%';
     } else {
-      if (state === 2) els.sonicProgressFill.classList.add('phase-rest');
+      if (sonicState === 2) els.sonicProgressFill.classList.add('phase-rest');
       els.sonicProgressFill.style.width = `${cyclePct}%`;
     }
   }
 
   // Log state transitions
-  if (state !== lastSonicState) {
-    if (state === 1) {
+  if (sonicState !== lastSonicState) {
+    if (sonicState === 1) {
       log('ok', `[Sonication] Phase ON: Cycle ${currentCycle}/${targetCycles || '\u221E'}`);
-    } else if (state === 2) {
+    } else if (sonicState === 2) {
       log('info', `[Sonication] Phase REST: Pausing between cycles`);
-    } else if (state === 0 && lastSonicState !== 0) {
+    } else if (sonicState === 0 && lastSonicState !== 0) {
       log('ok', `[Sonication] Sequence completed (${(elapsedMs / 1000.0).toFixed(2)} s total)`);
+      if (sonicRun.startedScope && els.scopeContinuousCheck) {
+        els.scopeContinuousCheck.checked = false;
+        toggleContinuousScope();
+        sonicRun.startedScope = false;
+      }
     }
-    lastSonicState = state;
+    lastSonicState = sonicState;
   }
 }
 if (els.startSonicBtn) {
   els.startSonicBtn.addEventListener('click', async () => {
-    const onMs = Math.max(1, parseInt(els.sonicOnTimeInput?.value, 10) || 100);
-    const restMs = Math.max(0, parseInt(els.sonicRestTimeInput?.value, 10) || 0);
-    const cycles = Math.max(0, parseInt(els.sonicCyclesInput?.value, 10) || 0);
+    if (!state.connected || connection?.state !== signalR.HubConnectionState.Connected) {
+      if (els.sonicInputError) {
+        els.sonicInputError.textContent = 'Connect the device before starting sonication.';
+        els.sonicInputError.hidden = false;
+      }
+      return;
+    }
+    let onMs, restMs, cycles;
+    try {
+      onMs = readSonicationInput(els.sonicOnTimeInput, 'ON duration', 1, 3600000);
+      restMs = readSonicationInput(els.sonicRestTimeInput, 'Rest duration', 0, 3600000);
+      cycles = readSonicationInput(els.sonicCyclesInput, 'Cycles', 0, 1000000);
+    } catch (err) {
+      if (els.sonicInputError) {
+        els.sonicInputError.textContent = err.message;
+        els.sonicInputError.hidden = false;
+      }
+      log('error', `Invalid sonication input: ${err.message}`);
+      return;
+    }
+    if (els.sonicInputError) els.sonicInputError.hidden = true;
 
     log('info', `Starting pulse sonication: ON=${onMs} ms, Rest=${restMs} ms, Cycles=${cycles === 0 ? 'Continuous' : cycles}`);
     try {
       await connection.invoke('StartSonication', onMs, restMs, cycles);
       if (els.startSonicBtn) els.startSonicBtn.disabled = true;
       if (els.stopSonicBtn) els.stopSonicBtn.disabled = false;
+      if (els.scopeContinuousCheck && !els.scopeContinuousCheck.checked) {
+        els.scopeContinuousCheck.checked = true;
+        sonicRun.startedScope = true;
+        toggleContinuousScope();
+      }
     } catch (err) {
       log('danger', `Failed to start sonication: ${err.message || err}`);
     }
@@ -1594,7 +1708,7 @@ if (els.stopSonicBtn) {
     try {
       sonicRun.abortedByUser = true;
       await connection.invoke('StopSonication');
-      if (els.startSonicBtn) els.startSonicBtn.disabled = false;
+      if (els.startSonicBtn) els.startSonicBtn.disabled = !state.connected;
       if (els.stopSonicBtn) els.stopSonicBtn.disabled = true;
     } catch (err) {
       log('danger', `Failed to stop sonication: ${err.message || err}`);
@@ -1623,7 +1737,7 @@ const bodeState = {
   finderBaselineHz: null,
   finderBaselineStepHz: null,
   finderRun: null,
-  finderObjective: 'current_peak',
+  finderObjective: els.finderObjectiveInput?.value === 'phase_zero' ? 'phase_zero' : 'current_peak',
   finderSeriesId: null,
   finderStage: 0,
   finderStablePasses: 0,
@@ -1926,6 +2040,7 @@ function updateBodeCalcDisplay() {
       if (id === 'bodeStartFreqInput' || id === 'bodeStopFreqInput') {
         els[id].dataset.userEdited = 'true';
       }
+      if (els.bodeInputError) els.bodeInputError.hidden = true;
       updateBodeCalcDisplay();
     });
   }
@@ -2461,24 +2576,32 @@ async function startBodeSweep() {
   const pulseOnMs = parseInt(els.bodePulseOnInput?.value || 60, 10);
   const restGapMs = parseInt(els.bodeRestGapInput?.value || 150, 10);
 
-  if (isNaN(startFreq) || startFreq < 1000 || startFreq > 500000) {
-    log('error', 'Bode Sweep Error: Start frequency must be between 1000 and 500000 Hz');
+  if (els.bodeInputError) els.bodeInputError.hidden = true;
+  function rejectSweepInput(message) {
+    if (els.bodeInputError) {
+      els.bodeInputError.textContent = message;
+      els.bodeInputError.hidden = false;
+    }
+    log('error', `Bode Sweep Error: ${message}`);
+  }
+  if (isNaN(startFreq) || startFreq < 1000 || startFreq > 100000) {
+    rejectSweepInput('Start frequency must be between 1000 and 100000 Hz');
     return;
   }
-  if (isNaN(stopFreq) || stopFreq < startFreq || stopFreq > 500000) {
-    log('error', 'Bode Sweep Error: Stop frequency must be >= Start frequency (max 500000 Hz)');
+  if (isNaN(stopFreq) || stopFreq < startFreq || stopFreq > 100000) {
+    rejectSweepInput('Stop frequency must be >= Start frequency (max 100000 Hz)');
     return;
   }
   if (isNaN(stepFreq) || stepFreq < 0.5) {
-    log('error', 'Bode Sweep Error: Step size must be at least 0.5 Hz');
+    rejectSweepInput('Step size must be at least 0.5 Hz');
     return;
   }
-  if (isNaN(pulseOnMs) || pulseOnMs < 15) {
-    log('error', 'Bode Sweep Error: Pulse ON duration must be at least 15 ms');
+  if (isNaN(pulseOnMs) || pulseOnMs < 15 || pulseOnMs > 10000) {
+    rejectSweepInput('Pulse ON duration must be between 15 and 10000 ms');
     return;
   }
-  if (isNaN(restGapMs) || restGapMs < 10) {
-    log('error', 'Bode Sweep Error: Step Rest / Gap must be at least 10 ms');
+  if (isNaN(restGapMs) || restGapMs < 10 || restGapMs > 30000) {
+    rejectSweepInput('Step Rest / Gap must be between 10 and 30000 ms');
     return;
   }
 
@@ -2558,7 +2681,13 @@ async function stopBodeSweep() {
   if (!bodeState.running) return;
   if (els.stopBodeBtn) els.stopBodeBtn.disabled = true;
   log('warn', '[Bode] Aborting phase response sweep…');
-  await call('StopBodeSweep');
+  try {
+    await connection.invoke('StopBodeSweep');
+  } catch (err) {
+    if (bodeState.running && els.stopBodeBtn) els.stopBodeBtn.disabled = false;
+    if (els.bodeProgressText) els.bodeProgressText.textContent = 'Stop failed. Retry Stop Sweep.';
+    log('error', `[Bode] Failed to stop sweep: ${err.message || err}`);
+  }
 }
 
 function onBodeSweepPoint(pt) {

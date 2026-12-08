@@ -1,14 +1,22 @@
 (function () {
   'use strict';
-  const STORAGE_KEY = 'dpll.activeView.v1';
   const HASH_TO_VIEW = {
     '#capacitorMatchingPanel': 'matching',
-    '#sonicationPanel': 'sonication',
-    '#scopePanel': 'scope',
+    '#sonicationPanel': 'monitor',
+    '#scopePanel': 'monitor',
     '#bodePanel': 'bode',
     '#trueResonanceFinderPanel': 'finder',
     '#calibrationPanel': 'calibration'
   };
+  const VIEW_META = {
+    monitor: ['01', 'Monitor & Control', 'Observe live telemetry, inspect loop state, and control the instrument from one place.', 'MONITORING'],
+    bode: ['04', 'Phase Sweep', 'Sweep frequency and inspect phase response across the selected range.', 'ANALYSIS'],
+    finder: ['05', 'Response Finder', 'Locate response peaks with coarse and fine search.', 'ANALYSIS'],
+    matching: ['06', 'Compensation Advisor', 'Compare component choices and inspect matching results.', 'ENGINEERING'],
+    calibration: ['07', 'Frequency Sweep QA', 'Record manual targets and REF-input telemetry with explicit data quality.', 'QA RECORD'],
+    all: ['ALL', 'All Instruments', 'Scroll through every tool, live view, and analysis panel.', 'WORKBENCH']
+  };
+  const currentPage = document.documentElement.dataset.page || 'monitor';
 
   const sidebar = document.getElementById('appSidebar');
   const shell = document.getElementById('appShell');
@@ -19,8 +27,43 @@
 
   const validViews = new Set(buttons.map((b) => b.dataset.viewTarget));
 
-  function setView(view, options) {
-    const opts = options || {};
+  const layout = document.getElementById('appLayout');
+  const monitorTabs = [
+    ['telemetry', 'Telemetry', ['.charts-panel', '.scope-panel']],
+    ['sonication', 'Sonication', ['.charts-panel', '.scope-panel', '.sonic-panel']],
+    ['controller', 'Controller', ['.charts-panel', '.scope-panel', '.control-panel']],
+    ['events', 'Event Log', ['.charts-panel', '.scope-panel', '.log-panel']]
+  ];
+  const tabBar = document.createElement('nav');
+  tabBar.className = 'monitor-tabs';
+  tabBar.setAttribute('aria-label', 'Monitor workspace');
+  function selectMonitorTab(key) {
+    const visibleSelectors = new Set((monitorTabs.find(([tabKey]) => tabKey === key) || monitorTabs[0])[2]);
+    for (const selector of new Set(monitorTabs.flatMap(([, , selectors]) => selectors))) {
+      const panel = layout.querySelector(selector);
+      if (panel) panel.classList.toggle('monitor-tab-hidden', !visibleSelectors.has(selector) && currentPage !== 'all');
+    }
+    for (const button of tabBar.querySelectorAll('button')) {
+      button.setAttribute('aria-pressed', String(button.dataset.tab === key));
+    }
+    requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));
+  }
+  for (const [key, label] of monitorTabs) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'btn btn-ghost';
+    button.dataset.tab = key;
+    button.textContent = label;
+    button.addEventListener('click', () => selectMonitorTab(key));
+    tabBar.appendChild(button);
+  }
+  if (currentPage !== 'all') {
+    layout.querySelector('.monitor-stage').prepend(tabBar);
+    layout.classList.toggle('monitor-workspace', currentPage === 'monitor');
+    selectMonitorTab(window.location.hash === '#sonicationPanel' ? 'sonication' : 'telemetry');
+  }
+
+  function setView(view) {
     const next = validViews.has(view) ? view : 'monitor';
 
     for (const panel of panels) {
@@ -35,13 +78,18 @@
       else btn.removeAttribute('aria-current');
     }
 
-    if (opts.persist !== false) {
-      try { localStorage.setItem(STORAGE_KEY, next); } catch (_) {}
+    const meta = VIEW_META[next];
+    const heroFields = {
+      workspaceIndex: meta[0],
+      workspaceTitle: meta[1],
+      workspaceDescription: meta[2],
+      workspaceCategory: meta[3]
+    };
+    for (const [id, value] of Object.entries(heroFields)) {
+      const element = document.getElementById(id);
+      if (element) element.textContent = value;
     }
-
-    if (opts.scrollTop) {
-      window.scrollTo({ top: 0, behavior: 'instant' });
-    }
+    document.title = `${meta[1]} | DPLL Ultrasonic DAQ`;
 
     // ECharts inside previously hidden panels initialize at 0x0; resize after layout.
     if (typeof requestAnimationFrame === 'function') {
@@ -49,12 +97,6 @@
     } else {
       window.dispatchEvent(new Event('resize'));
     }
-  }
-
-  for (const btn of buttons) {
-    btn.addEventListener('click', () => {
-      setView(btn.dataset.viewTarget, { persist: true, scrollTop: true });
-    });
   }
 
   if (toggleBtn && shell) {
@@ -71,7 +113,16 @@
   function applyHash() {
     const targetView = HASH_TO_VIEW[window.location.hash];
     if (!targetView) return false;
-    setView(targetView, { persist: true, scrollTop: false });
+    if (window.location.hash === '#scopePanel') selectMonitorTab('telemetry');
+    if (window.location.hash === '#sonicationPanel') selectMonitorTab('sonication');
+    if (targetView !== currentPage && currentPage !== 'all') {
+      window.location.replace(`${targetView}.html${window.location.hash}`);
+      return true;
+    }
+    if (window.location.hash === '#sonicationPanel' && currentPage === 'monitor') {
+      requestAnimationFrame(() => window.scrollTo({ top: 0, behavior: 'smooth' }));
+      return true;
+    }
     const el = document.querySelector(window.location.hash);
     if (el && typeof el.scrollIntoView === 'function') {
       requestAnimationFrame(() => el.scrollIntoView({ behavior: 'smooth', block: 'start' }));
@@ -81,14 +132,8 @@
 
   window.addEventListener('hashchange', applyHash);
 
-  if (!applyHash()) {
-    let saved = 'monitor';
-    try {
-      const stored = localStorage.getItem(STORAGE_KEY);
-      if (stored && validViews.has(stored)) saved = stored;
-    } catch (_) {}
-    setView(saved, { persist: false, scrollTop: false });
-  }
+  setView(currentPage);
+  applyHash();
 
   // Keep Compensation Advisor's inline sweep trigger/progress synced with Phase Sweep controls.
   const startBodeBtn = document.getElementById('startBodeBtn');

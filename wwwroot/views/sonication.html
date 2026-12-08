@@ -1,5 +1,5 @@
 <!-- ======================= Pulse Sonication Controller ======================= -->
-    <section class="panel sonic-panel" id="sonicationPanel" data-view="sonication">
+    <section class="panel sonic-panel" id="sonicationPanel" data-view="monitor">
       <div class="panel-head">
         <h2>Pulse Sonication Controller <span class="chip chip-dim" style="font-size: 11px; margin-left: 8px;">PA5 HW Timer</span></h2>
         <div class="sonic-status-badge">
@@ -9,6 +9,7 @@
       <p class="sonic-help">
         Hardware-timed pulse sonication gating on pin <strong>PA5</strong> synchronized with PA8 PWM square wave output.
         Configure the ON duration (active sonication), Rest time (cooldown pause), and repetition cycles.
+        The waveform refreshes at 2 Hz during a run.
       </p>
 
       <div class="config-grid sonic-grid">
@@ -31,9 +32,10 @@
       </div>
 
       <div class="sonic-controls">
-        <button id="startSonicBtn" class="btn btn-primary">▶ Start Sonication</button>
+        <button id="startSonicBtn" class="btn btn-primary" disabled>▶ Start Sonication</button>
         <button id="stopSonicBtn" class="btn btn-danger" disabled>⏹ Stop / Abort</button>
       </div>
+      <p id="sonicInputError" class="cal-validation" role="alert" hidden></p>
 
       <div class="sonic-progress-wrapper" id="sonicProgressWrapper">
         <div class="sonic-progress-header">

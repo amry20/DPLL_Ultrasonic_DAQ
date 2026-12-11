@@ -33,4 +33,26 @@ Reject(() => guard.Consume("tab", token, 33000, 33120, 0.5, 100, 150, 13));
 token = guard.Prepare("tab", true);
 guard.Consume("tab", token, 33000, 33010, 0.5, 100, 150, 180); checks++;
 guard.Complete();
+void Check(bool condition)
+{
+    if (!condition) throw new Exception("Sweep recovery check failed.");
+    checks++;
+}
+token = guard.Prepare("tab", false);
+guard.ShouldBroadcastPoint(terminal: true);
+guard.Consume("tab", token, 32000, 35000, 20, 100, 150);
+guard.ConnectionLost();
+Reject(() => guard.Prepare("tab", false));
+int stops = 0;
+var recovery = guard.ConfirmAfterReconnect(() => stops++);
+Check(!recovery.IsCompleted && stops == 1);
+Check(ReferenceEquals(recovery, guard.ConfirmAfterReconnect(() => stops++)) && stops == 1);
+Check(!guard.ShouldBroadcastPoint(terminal: false) && !recovery.IsCompleted);
+guard.ConnectionLost();
+Check(!await recovery);
+var retry = guard.ConfirmAfterReconnect(() => stops++);
+Check(!guard.ShouldBroadcastPoint(terminal: true) && await retry && stops == 2);
+token = guard.Prepare("tab", false);
+guard.ConnectionLost();
+Reject(() => guard.Consume("tab", token, 32000, 35000, 20, 100, 150));
 Console.WriteLine($"Sweep guard: {checks} checks passed; no device commands issued.");

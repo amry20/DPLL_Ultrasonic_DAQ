@@ -283,6 +283,20 @@ async function call(method, ...args) {
   }
 }
 
+async function sendDeviceCommand(method, ...args) {
+  if (!connection || connection.state !== signalR.HubConnectionState.Connected) {
+    log('warn', 'Not connected to server');
+    return false;
+  }
+  try {
+    await connection.invoke(method, ...args);
+    return true;
+  } catch (err) {
+    log('error', `${method} failed: ${err.message || err}`);
+    return false;
+  }
+}
+
 function refreshConfiguration() {
   call('RefreshConfiguration');
 }
@@ -338,6 +352,66 @@ function updateMcoClockHint(val) {
   if (p) {
     els.ddsMcoClockHint.textContent = `Resolution: ±${p.res.toFixed(6)} Hz · ${p.desc}`;
   }
+}
+
+const SWEEP_DRAFT_KEY = 'dpll.sweepOperatingPointDraft';
+const sweepDraftFields = { DdsCenterFreq: 'ddsCenterInput', TargetPhase: 'targetInput' };
+let sweepDraft = (() => {
+  try {
+    const draft = JSON.parse(sessionStorage.getItem(SWEEP_DRAFT_KEY));
+    return draft && [0, 1, 2].includes(draft.source) ? draft : null;
+  } catch { return null; }
+})();
+
+function saveSweepDraft() {
+  if (sweepDraft && !Object.keys(sweepDraftFields).some(key => Object.hasOwn(sweepDraft, key))) {
+    sweepDraft = null;
+  }
+  try {
+    if (sweepDraft) sessionStorage.setItem(SWEEP_DRAFT_KEY, JSON.stringify(sweepDraft));
+    else sessionStorage.removeItem(SWEEP_DRAFT_KEY);
+  } catch { /* Keep the draft in memory when browser storage is unavailable. */ }
+}
+
+function stageSweepSetting(key, value) {
+  const input = els[sweepDraftFields[key]];
+  if (!input || !Number.isFinite(value)) return;
+  input.value = key === 'TargetPhase' ? value.toFixed(1) : String(value);
+  flashInputField(input);
+  const source = state.configFormBaseline?.GeneratorSource;
+  if (!['0', '1', '2'].includes(source)) return;
+  if (sweepDraft?.source !== Number(source)) sweepDraft = { source: Number(source) };
+  sweepDraft[key] = value;
+  saveSweepDraft();
+}
+
+function restoreSweepDraft(cfg) {
+  if (!sweepDraft || sweepDraft.source !== cfg.GeneratorSource) return;
+  const pending = [];
+  for (const [key, id] of Object.entries(sweepDraftFields)) {
+    const value = sweepDraft[key];
+    if (!Number.isFinite(value)) continue;
+    if (Math.fround(value) === Math.fround(cfg[key])) {
+      delete sweepDraft[key]; // The firmware already holds the requested value.
+    } else if (els[id]) {
+      els[id].value = key === 'TargetPhase' ? value.toFixed(1) : String(value);
+      pending.push(key === 'DdsCenterFreq' ? `Center Frequency ${value} Hz` : `Target Phase ${value} ns`);
+    }
+  }
+  saveSweepDraft();
+  if (pending.length) {
+    els.configReadbackStatus.textContent = `Pending from Phase Sweep: ${pending.join(', ')}. Click Apply (RAM) to send to firmware.`;
+  }
+}
+
+for (const [key, id] of Object.entries(sweepDraftFields)) {
+  els[id]?.addEventListener('input', () => {
+    if (!sweepDraft || sweepDraft.source !== state.config?.GeneratorSource) return;
+    if (!Object.hasOwn(sweepDraft, key)) return;
+    delete sweepDraft[key]; // A manual edit supersedes the transferred sweep value.
+    saveSweepDraft();
+    els.configReadbackStatus.textContent = 'Configuration edited. Apply sends edited fields only.';
+  });
 }
 
 function onConfiguration(cfg) {
@@ -418,6 +492,7 @@ function onConfiguration(cfg) {
     ? 'Active direction: unknown / unsupported GET'
     : `Active direction: ${cfg.TrackingDirection === 1 ? 'Inverted' : 'Normal'}`;
   state.configFormBaseline = DpllConfig.snapshot(els);
+  restoreSweepDraft(cfg);
   updateConfigControls();
   els.loopValue.textContent = cfg.LoopPeriodMs;
 
@@ -484,6 +559,8 @@ function setUiConnected(connected) {
   els.startLogBtn.disabled = !connected || state.logging;
   if (els.startCalBtn) els.startCalBtn.disabled = !connected || calState.running;
   if (els.startBodeBtn) els.startBodeBtn.disabled = !connected || bodeState.running;
+  if (els.trueResonanceFinderBtn) els.trueResonanceFinderBtn.disabled = !connected || bodeState.running ||
+    !bodeState.coarseCandidate || bodeState.coarseCandidate.objective === 'phase_minimum';
   if (els.startSonicBtn) els.startSonicBtn.disabled = !connected || lastSonicState === 1 || lastSonicState === 2;
   if (els.stopSonicBtn) els.stopSonicBtn.disabled = !connected || (lastSonicState !== 1 && lastSonicState !== 2);
   if (!connected && calState.running) {
@@ -896,29 +973,29 @@ function onEepromActionResult(action, success) {
   }
 }
 
-function onResetLoop() {
-  call('ResetLoop');
+async function onResetLoop() {
+  if (!await sendDeviceCommand('ResetLoop')) return;
   log('warn', 'Loop reset requested — restart from the configured center');
 }
 
-function onRunLoop() {
-  call('RunLoop');
+async function onRunLoop() {
+  if (!await sendDeviceCommand('RunLoop')) return;
   log('info', 'Automatic control requested — watch the firmware state indicator');
 }
 
-function onShutdown() {
-  call('ShutdownLoop');
+async function onShutdown() {
+  if (!await sendDeviceCommand('ShutdownLoop')) return;
   log('warn', 'Shutdown requested — monitor MANUAL state; Run or Reset resumes control');
 }
 
-function onManualSet() {
+async function onManualSet() {
   const v = parseFloat(els.manualDacInput?.value || els.manualDacSlider.value);
   if (!isNaN(v) && v >= 0.0 && v <= 3.3) {
-    call('SetManualVoltage', v);
+    if (!await sendDeviceCommand('SetManualVoltage', v)) return;
     els.manualDacValue.textContent = `${v.toFixed(2)} V`;
     els.manualDacSlider.value = v;
     if (els.manualDacInput) els.manualDacInput.value = v.toFixed(2);
-    log('warn', `Manual DAC voltage set to ${v.toFixed(2)} V (loop disengaged)`);
+    log('warn', `Requested manual DAC voltage of ${v.toFixed(2)} V`);
   }
 }
 
@@ -936,14 +1013,14 @@ function onManualDacInput() {
   }
 }
 
-function onManualDdsSet() {
+async function onManualDdsSet() {
   const f = parseFloat(els.manualDdsInput?.value || els.manualDdsSlider.value);
   if (!isNaN(f) && f >= 1000 && f <= 500000) {
-    call('SetManualFrequency', f);
+    if (!await sendDeviceCommand('SetManualFrequency', f)) return;
     els.manualDdsValue.textContent = `${f.toFixed(2)} Hz`;
     els.manualDdsSlider.value = f;
     if (els.manualDdsInput) els.manualDdsInput.value = f.toFixed(2);
-    log('warn', `Manual DDS frequency set to ${f.toFixed(2)} Hz (loop disengaged)`);
+    log('warn', `Requested manual DDS frequency of ${f.toFixed(2)} Hz`);
   }
 }
 
@@ -1748,6 +1825,54 @@ const bodeState = {
 };
 
 const finderHistoryKey = 'dpll.trueResonanceFinder.history.v1';
+const completedPhaseSweepKey = 'dpll.completedPhaseSweep.v1';
+
+function saveCompletedPhaseSweep() {
+  if (!bodeState.coarseSweep?.completed || !bodeState.coarseResults.length) return;
+  try {
+    sessionStorage.setItem(completedPhaseSweepKey, JSON.stringify({
+      sweep: bodeState.coarseSweep,
+      points: bodeState.coarseResults,
+      objective: bodeState.finderObjective,
+      unit: bodeState.unit,
+      seriesId: bodeState.finderSeriesId,
+      targetPhaseNs: bodeState.overrideTargetPhaseNs ?? state.config?.TargetPhase ?? 0,
+    }));
+  } catch {
+    log('warn', '[Bode] Could not keep the completed phase sweep for navigation. Export CSV before leaving this page.');
+  }
+}
+
+function restoreCompletedPhaseSweep() {
+  let saved;
+  try {
+    saved = JSON.parse(sessionStorage.getItem(completedPhaseSweepKey));
+  } catch {
+    return;
+  }
+  if (!saved?.sweep?.completed || !Array.isArray(saved.points) ||
+      !saved.points.length || saved.points.length > 5000 ||
+      !saved.points.every(p => p && [p.step, p.samples, p.target, p.measured, p.phaseDeg, p.phaseNs, p.currentMa].every(Number.isFinite))) return;
+
+  bodeState.coarseSweep = saved.sweep;
+  bodeState.coarseResults = saved.points;
+  bodeState.results = [...saved.points];
+  bodeState.finderSeriesId = saved.seriesId ?? null;
+  bodeState.finderObjective = saved.objective === 'phase_zero' ? 'phase_zero' : 'current_peak';
+  if (els.finderObjectiveInput) els.finderObjectiveInput.value = bodeState.finderObjective;
+  setBodeUnit(saved.unit === 'ns' ? 'ns' : 'deg');
+  if (els.bodeTableBody) els.bodeTableBody.innerHTML = '';
+  for (const point of saved.points) renderBodeTableRow(point);
+  updateBodeCrossingsSummary(Number.isFinite(saved.targetPhaseNs) ? saved.targetPhaseNs : 0);
+  setBodeBadge('complete');
+  for (const btn of [els.copyBodeImgBtn, els.downloadBodeImgBtn, els.downloadBodeCsvBtn, els.clearBodeBtn]) {
+    if (btn) btn.disabled = false;
+  }
+  if (els.bodeProgressWrapper) els.bodeProgressWrapper.hidden = false;
+  if (els.bodeProgressFill) els.bodeProgressFill.style.width = '100%';
+  if (els.bodeProgressText) els.bodeProgressText.textContent = `Restored completed sweep (${saved.points.length} points)`;
+}
+
 function getCapacitorMatchingSweep() {
   const sweep = bodeState.coarseSweep;
   if (bodeState.running || !sweep?.completed || !sweep.matching) throw new Error('Complete a new phase sweep after entering the installed capacitor and condition. For older untagged data, export/import the phase CSV with its known capacitor and conditions. Aborted sweeps cannot be saved.');
@@ -2229,10 +2354,79 @@ function findLinearCrossing(points, prop, targetVal) {
 // The current-response peak is the fine-sweep target. Keep phase crossing as a
 // separate diagnostic because compensation can shift it away from the peak.
 function detectBodeResonanceCandidate(points, crossings) {
+  const adaptiveRun = bodeState.finderRun || bodeState.fineSweep;
+  const adaptive = bodeState.activeSweep === 'fine' && adaptiveRun?.adaptive;
+  const phaseOnly = isPhaseOnlySweep(points);
+  const objective = adaptive ? adaptiveRun.objective : phaseOnly ? 'phase_zero' : bodeState.finderObjective;
+  const median = values => {
+    const sorted = values.slice().sort((a, b) => a - b);
+    return sorted[Math.floor(sorted.length / 2)];
+  };
+
+  if (objective === 'phase_zero') {
+    const ordered = points.filter(p => Number.isFinite(p.target) && p.target > 0)
+      .slice().sort((a, b) => a.target - b.target);
+    const pitch = median(ordered.slice(1).map((p, i) => p.target - ordered[i].target).filter(d => d > 0));
+    const commandedStep = bodeState.activeSweep === 'fine' ? null : bodeState.coarseSweep?.stepFreq;
+    const stepHz = adaptive ? adaptiveRun.resolutionHz : commandedStep > 0 ? commandedStep : pitch;
+    if (!(stepHz > 0)) return null;
+    const zeros = [];
+    for (let i = 1; i < ordered.length; i++) {
+      const a = ordered[i - 1], b = ordered[i];
+      const gap = b.target - a.target;
+      if (!a.valid || !b.valid || !(gap > 0) || (!adaptive && gap > 1.6 * stepHz) ||
+          !Number.isFinite(a.phaseDeg) || !Number.isFinite(b.phaseDeg) ||
+          !(a.phaseDeg <= 0 && b.phaseDeg >= 0 && b.phaseDeg > a.phaseDeg) ||
+          b.phaseDeg - a.phaseDeg > 180) continue;
+
+      const fraction = -a.phaseDeg / (b.phaseDeg - a.phaseDeg);
+      const frequencyHz = a.target + fraction * gap;
+      if (zeros.some(point => point.frequencyHz === frequencyHz)) continue;
+      const currentMa = !phaseOnly && [a.currentMa, b.currentMa].every(value => Number.isFinite(value) && value > 0)
+        ? a.currentMa + fraction * (b.currentMa - a.currentMa) : null;
+      zeros.push({ frequencyHz, currentMa, phaseDeg: 0, phaseNs: 0,
+        currentPeakHz: null, phaseCrossingHz: frequencyHz, distanceHz: null, stepHz,
+        ambiguous: false, objective: 'phase_zero' });
+    }
+    if (bodeState.activeSweep === 'fine' && Number.isFinite(bodeState.finderTrackHz)) {
+      zeros.sort((a, b) => Math.abs(a.frequencyHz - bodeState.finderTrackHz) - Math.abs(b.frequencyHz - bodeState.finderTrackHz));
+    } else {
+      zeros.sort((a, b) => (b.currentMa ?? 0) - (a.currentMa ?? 0));
+    }
+    const selected = zeros[0];
+    if (selected && selected.currentMa === null) selected.ambiguous = zeros.length > 1;
+    if (selected) return selected;
+    if (!phaseOnly || bodeState.activeSweep === 'fine') return null;
+
+    // Without a zero crossing, a supported interior dip is only a candidate
+    // for a local phase minimum, not a zero, current peak, or proven resonance.
+    const measured = ordered.filter(p => p.valid && Number.isFinite(p.phaseDeg));
+    const sign = Math.sign(measured[0]?.phaseDeg);
+    if (!sign || measured.some(p => Math.sign(p.phaseDeg) !== sign)) return null;
+    const dips = [];
+    for (let i = 2; i + 2 < ordered.length; i++) {
+      const window = ordered.slice(i - 2, i + 3);
+      if (window.some((p, j) => !p.valid || !Number.isFinite(p.phaseDeg) ||
+          (j > 0 && (p.target <= window[j - 1].target || p.target - window[j - 1].target > 1.6 * stepHz)))) continue;
+      const [left, nearLeft, center, nearRight, right] = window.map(p => Math.abs(p.phaseDeg));
+      // Both shoulders must persist beyond one sample. Avoid treating an
+      // isolated spike, a nearly flat floor, or a sweep edge as a candidate.
+      const prominence = Math.min(nearLeft, nearRight) - center;
+      if (prominence < 0.5 || left <= nearLeft || right <= nearRight) continue;
+      dips.push({ point: window[2], prominence });
+    }
+    dips.sort((a, b) => Math.abs(a.point.phaseDeg) - Math.abs(b.point.phaseDeg) || b.prominence - a.prominence);
+    const best = dips[0]?.point;
+    if (!best) return null;
+    return { frequencyHz: best.target, currentMa: null, phaseDeg: best.phaseDeg,
+      phaseNs: Number.isFinite(best.phaseNs) ? best.phaseNs : best.phaseDeg * 1e9 / (360 * best.target),
+      currentPeakHz: null, phaseCrossingHz: null, distanceHz: null, stepHz,
+      ambiguous: dips.length > 1, objective: 'phase_minimum' };
+  }
+
   const valid = points.filter(p => p.valid && Number.isFinite(p.target) && Number.isFinite(p.currentMa) && p.currentMa > 0)
     .slice().sort((a, b) => a.target - b.target);
-  const adaptiveRun = bodeState.finderRun || bodeState.fineSweep;
-  if (bodeState.activeSweep === 'fine' && adaptiveRun?.adaptive && valid.length) {
+  if (adaptive && valid.length) {
     const run = adaptiveRun;
     const completedReference = points.filter(p => p.pointRole === 3).slice(-1)[0];
     if (points.some(p => p.pointRole === 2 || p.pointRole === 3)) {
@@ -2243,21 +2437,6 @@ function detectBodeResonanceCandidate(points, crossings) {
         phaseDeg: peak.phaseDeg, phaseNs: peak.phaseNs, objective: 'current_peak', phaseCrossingHz: null,
         distanceHz: null, stepHz: run.resolutionHz, refinementStage: peak.refinementStage,
         ambiguous: completedReference.adaptiveStatus === 5 || completedReference.adaptiveStatus === 6 };
-    }
-    if (run.objective === 'phase_zero') {
-      let a = valid.find(p => p.phaseDeg === 0), b = a;
-      if (!a) {
-        for (let i = 1; i < valid.length; i++) {
-          if (valid[i - 1].phaseDeg < 0 && valid[i].phaseDeg > 0 && valid[i].phaseDeg - valid[i - 1].phaseDeg <= 180) {
-            a = valid[i - 1]; b = valid[i]; break;
-          }
-        }
-      }
-      if (!a || !b) return null;
-      const t = a === b ? 0 : -a.phaseDeg / (b.phaseDeg - a.phaseDeg);
-      const frequencyHz = a.target + t * (b.target - a.target);
-      return { frequencyHz, currentMa: a.currentMa + t * (b.currentMa - a.currentMa), phaseDeg: 0, phaseNs: 0,
-        objective: 'phase_zero', phaseCrossingHz: frequencyHz, distanceHz: null, stepHz: run.resolutionHz, ambiguous: false };
     }
     const size = run.stagePoints || 7;
     const completed = Math.floor(points.length / size) * size;
@@ -2276,31 +2455,8 @@ function detectBodeResonanceCandidate(points, crossings) {
       distanceHz: null, stepHz: run.resolutionHz, ambiguous: false };
   }
   if (valid.length < 7) return null;
-  const median = values => {
-    const sorted = values.slice().sort((a, b) => a - b);
-    return sorted[Math.floor(sorted.length / 2)];
-  };
   const stepHz = median(valid.slice(1).map((p, i) => p.target - valid[i].target));
   if (!(stepHz > 0)) return null;
-  if (bodeState.finderObjective === 'phase_zero') {
-    const zeros = [];
-    for (let i = 1; i < valid.length; i++) {
-      const a = valid[i - 1], b = valid[i];
-      if (!(Number.isFinite(a.phaseDeg) && Number.isFinite(b.phaseDeg)) ||
-          b.target - a.target > 1.6 * stepHz || b.phaseDeg - a.phaseDeg > 180 ||
-          !(a.phaseDeg <= 0 && b.phaseDeg >= 0 && b.phaseDeg > a.phaseDeg)) continue;
-      const fraction = -a.phaseDeg / (b.phaseDeg - a.phaseDeg);
-      const frequencyHz = a.target + fraction * (b.target - a.target);
-      zeros.push({ frequencyHz, currentMa: a.currentMa + fraction * (b.currentMa - a.currentMa),
-        phaseDeg: 0, phaseNs: 0, currentPeakHz: null, phaseCrossingHz: frequencyHz,
-        distanceHz: null, stepHz, ambiguous: false, objective: 'phase_zero' });
-    }
-    if (!zeros.length) return null;
-    if (bodeState.activeSweep === 'fine' && bodeState.finderTrackHz !== null) {
-      zeros.sort((a, b) => Math.abs(a.frequencyHz - bodeState.finderTrackHz) - Math.abs(b.frequencyHz - bodeState.finderTrackHz));
-    } else zeros.sort((a, b) => b.currentMa - a.currentMa);
-    return zeros[0];
-  }
   // Short symmetric filter suppresses isolated fluctuations without moving a
   // symmetric peak. Residual MAD estimates noise, not calibrated uncertainty.
   const y = valid.map((p, i) => i === 0 || i === valid.length - 1 ? p.currentMa
@@ -2348,6 +2504,15 @@ function detectBodeResonanceCandidate(points, crossings) {
     currentMa: peak.currentMa, phaseDeg: peak.phaseDeg, phaseNs: peak.phaseNs,
     phaseCrossingHz, distanceHz: phaseCrossingHz === null ? null : Math.abs(peak.target - phaseCrossingHz), stepHz,
     prominenceMa: best.prominenceMa, widthHz: best.widthHz, noiseMa, ambiguous, qualityPeakCount: peaks.length };
+}
+
+function isPhaseOnlySweep(points) {
+  const source = bodeState.coarseSweep?.configuration?.PhaseSource;
+  if (source === 0 || source === '0') return true;
+  if (source === 1 || source === '1') return false;
+  // Older captures may lack a phase-source field. Missing current then
+  // permits phase-only analysis, but does not identify the hardware source.
+  return !points.some(p => p.valid && Number.isFinite(p.currentMa) && p.currentMa > 0);
 }
 
 function planFinderSweep(points, candidate) {
@@ -2410,15 +2575,19 @@ function updateFinderPreview() {
     els.finderPlanText.textContent = bodeState.running ? 'Measurement in progress. No automatic repeat.' : 'A short measurement plan appears after the phase sweep.';
     return;
   }
+  if (candidate.objective === 'phase_minimum') {
+    els.finderPlanText.textContent = 'Tentative phase minimum only. No 0° crossing; adaptive refinement is unavailable.';
+    return;
+  }
   const p = planFinderSweep(bodeState.results, candidate);
   const count = p.maxPoints;
   const pulseMs = Number(els.bodePulseOnInput?.value || 60);
   const gapMs = Number(els.bodeRestGapInput?.value || 150);
-  const spacing = bodeState.finderObjective === 'phase_zero' ? 'bisection halves the bracket' : `coarse ${p.sourceStepHz.toFixed(3)} Hz → initial fine step ${p.stageStepsHz[0].toFixed(3)} Hz; later range expands or contracts from measured response`;
+  const spacing = candidate.objective === 'phase_zero' ? 'bisection halves the bracket' : `coarse ${p.sourceStepHz.toFixed(3)} Hz → initial fine step ${p.stageStepsHz[0].toFixed(3)} Hz; later range expands or contracts from measured response`;
   els.finderPlanText.textContent = `Up to ${count} points · ${p.start.toFixed(1)}–${p.stop.toFixed(1)} Hz · ${spacing} · target bracket ${p.resolutionHz.toFixed(2)} Hz · maximum ON ${(count * pulseMs / 1000).toFixed(2)} s · elapsed up to ~${(count * (pulseMs + gapMs + 5) / 1000).toFixed(1)} s. No automatic repeat. Requires firmware v2.0.6; not a vial-safety limit.`;
 }
 
-function updateBodeCrossingsSummary() {
+function updateBodeCrossingsSummary(restoredTargetPhaseNs) {
   const validPts = bodeState.results.filter(r => r.valid);
   if (validPts.length < 2) {
     if (bodeState.activeSweep !== 'fine') {
@@ -2434,7 +2603,7 @@ function updateBodeCrossingsSummary() {
 
   const targetPhaseNs = bodeState.overrideTargetPhaseNs !== undefined && bodeState.overrideTargetPhaseNs !== null
     ? bodeState.overrideTargetPhaseNs
-    : (state.config?.TargetPhase ?? 0);
+    : (restoredTargetPhaseNs ?? state.config?.TargetPhase ?? 0);
   const zeroCrossings = findAllLinearCrossings(validPts, 'phaseDeg', 0);
   const zeroCross = findLinearCrossing(validPts, 'phaseDeg', 0);
   let targetCross = findLinearCrossing(validPts, 'phaseNs', targetPhaseNs);
@@ -2452,21 +2621,26 @@ function updateBodeCrossingsSummary() {
     targetCross = best.target;
   }
 
-  bodeState.resonanceCandidate = detectBodeResonanceCandidate(validPts, zeroCrossings);
+  bodeState.resonanceCandidate = detectBodeResonanceCandidate(bodeState.results, zeroCrossings);
+  const phaseOnly = isPhaseOnlySweep(bodeState.results);
+  const source = bodeState.coarseSweep?.configuration?.PhaseSource;
+  const phaseLabel = source === 0 || source === '0' ? 'REF–ZCD phase' : phaseOnly ? 'measured phase' : 'PWM-current phase';
+  const tentative = bodeState.resonanceCandidate?.objective === 'phase_minimum';
   if (els.finderMeasurement) {
     const c = bodeState.resonanceCandidate;
     els.finderMeasurement.textContent = c
-      ? `${c.objective === 'phase_zero' ? 'Interpolated rising phase crossing' : c.ambiguous ? 'Tentative current-response candidate' : 'Current response peak'}: ${c.frequencyHz.toFixed(2)} Hz · ${c.currentMa.toFixed(1)} mA pk · PWM-current phase ${c.phaseDeg.toFixed(2)}° (${c.phaseNs.toFixed(1)} ns). Mechanical resonance: unverified.`
+      ? `${tentative ? 'Tentative phase minimum (no 0° crossing)' : c.objective === 'phase_zero' ? 'Rising 0° phase candidate' : c.ambiguous ? 'Tentative current-response candidate' : 'Current response peak'}: ${c.frequencyHz.toFixed(2)} Hz · ${c.currentMa == null ? 'current unavailable' : c.currentMa.toFixed(1) + ' mA pk'} · ${phaseLabel} ${c.phaseDeg.toFixed(2)}° (${c.phaseNs.toFixed(1)} ns). Mechanical resonance: unverified.`
       : bodeState.finderRun?.adaptive && bodeState.running ? 'Search is locating a bracket; no interior result established yet.'
       : 'No supported response found for the selected objective in this range.';
   }
   if (bodeState.activeSweep === 'fine') { refreshBodeChartData(); updateFinderPreview(); return; }
-  bodeState.zeroCrossFreqHz = bodeState.finderObjective === 'phase_zero' ? bodeState.resonanceCandidate?.frequencyHz ?? null : zeroCross;
+  bodeState.zeroCrossFreqHz = phaseOnly || bodeState.finderObjective === 'phase_zero' ? bodeState.resonanceCandidate?.phaseCrossingHz ?? null : zeroCross;
   bodeState.coarseCandidate = bodeState.resonanceCandidate;
-  if (els.trueResonanceFinderBtn) els.trueResonanceFinderBtn.disabled = !state.connected || bodeState.running || !bodeState.resonanceCandidate;
+  if (els.trueResonanceFinderBtn) els.trueResonanceFinderBtn.disabled = !state.connected || bodeState.running || !bodeState.resonanceCandidate || tentative;
   if (els.trueResonanceFinderStatus && bodeState.finderBaselineHz === null) {
     els.trueResonanceFinderStatus.textContent = bodeState.resonanceCandidate
-      ? `${bodeState.finderObjective === 'phase_zero' ? 'Phase zero' : 'Current peak'} ${bodeState.resonanceCandidate.frequencyHz.toFixed(1)} Hz; ready for refinement`
+      ? tentative ? `Tentative phase minimum at ${bodeState.resonanceCandidate.frequencyHz.toFixed(1)} Hz; no 0° crossing`
+        : `${bodeState.resonanceCandidate.objective === 'phase_zero' ? 'Phase zero' : 'Current peak'} ${bodeState.resonanceCandidate.frequencyHz.toFixed(1)} Hz; ready for refinement`
       : 'No supported response found for the selected objective';
   }
   bodeState.targetCrossFreqHz = targetCross;
@@ -2486,8 +2660,8 @@ function updateBodeCrossingsSummary() {
   if (els.bodeResonanceCandidateText) {
     const c = bodeState.resonanceCandidate;
     els.bodeResonanceCandidateText.textContent = c
-      ? `${c.frequencyHz.toFixed(1)} Hz · ${c.currentMa.toFixed(1)} mA pk · ${c.phaseDeg.toFixed(2)}°${c.distanceHz == null ? '' : `; phase zero ${c.phaseCrossingHz.toFixed(1)} Hz (Δ${c.distanceHz.toFixed(1)} Hz)`}`
-      : 'No supported response in this range';
+      ? `${tentative ? 'Tentative phase minimum · ' : ''}${c.frequencyHz.toFixed(1)} Hz · ${c.currentMa == null ? phaseLabel + ' · current unavailable' : c.currentMa.toFixed(1) + ' mA pk'} · ${c.phaseDeg.toFixed(2)}°${c.distanceHz == null ? '' : `; phase zero ${c.phaseCrossingHz.toFixed(1)} Hz (Δ${c.distanceHz.toFixed(1)} Hz)`}${c.currentMa == null && c.ambiguous ? tentative ? ' · multiple phase minima' : ' · multiple rising crossings' : ''}`
+      : phaseOnly ? 'No supported phase crossing or minimum in this range' : 'No supported response in this range';
   }
   refreshBodeChartData();
   if (els.bodeTargetCrossText) {
@@ -2503,14 +2677,14 @@ function updateBodeCrossingsSummary() {
 
 async function runTrueResonanceFinder() {
   const candidate = bodeState.resonanceCandidate;
-  if (!candidate || bodeState.running || !state.connected) return;
+  if (!candidate || candidate.objective === 'phase_minimum' || bodeState.running || !state.connected) return;
   bodeState.finderBaselineHz = candidate.frequencyHz;
   bodeState.finderBaselineStepHz = candidate.stepHz;
   if (els.trueResonanceFinderStatus) els.trueResonanceFinderStatus.textContent = 'Fine sweep in progress…';
   const plan = planFinderSweep(bodeState.results, candidate);
   const { start, stop, step } = plan;
   const plannedPoints = plan.maxPoints;
-  bodeState.finderRun = { objective: bodeState.finderObjective, seriesId: bodeState.finderSeriesId, stage: bodeState.finderStage, initialHz: candidate.frequencyHz, startHz: start, stopHz: stop, stepHz: plan.resolutionHz, peakWidthHz: plan.widthHz, stepSelection: plan.reason,
+  bodeState.finderRun = { objective: candidate.objective ?? bodeState.finderObjective, seriesId: bodeState.finderSeriesId, stage: bodeState.finderStage, initialHz: candidate.frequencyHz, startHz: start, stopHz: stop, stepHz: plan.resolutionHz, peakWidthHz: plan.widthHz, stepSelection: plan.reason,
     adaptive: true, stagePoints: plan.stagePoints, resolutionHz: plan.resolutionHz, plannedPoints, plannedOnMs: plannedPoints * Number(els.bodePulseOnInput?.value || 60) };
   bodeState.fineStageSize = plan.stagePoints;
   if (els.trueResonanceFinderStatus) els.trueResonanceFinderStatus.textContent = `Pass ${bodeState.finderStage} · adaptive frequencies · target bracket ${plan.resolutionHz.toFixed(2)} Hz`;
@@ -2522,7 +2696,7 @@ async function runTrueResonanceFinder() {
 }
 
 function beginTrueResonanceFinder() {
-  if (!bodeState.resonanceCandidate || bodeState.running) return;
+  if (!bodeState.resonanceCandidate || bodeState.resonanceCandidate.objective === 'phase_minimum' || bodeState.running) return;
   bodeState.finderStage = finderHistory.filter(r => r.seriesId === bodeState.finderSeriesId).length + 1;
   bodeState.finderStablePasses = 0;
   bodeState.finderTrackHz = bodeState.resonanceCandidate.frequencyHz;
@@ -2660,7 +2834,7 @@ async function startBodeSweep() {
     if (typeof token !== 'string' || !token) throw new Error('Server did not authorize a single sweep. Reload DAQ.');
     if (bodeState.finderRun?.adaptive) {
       await connection.invoke('StartAdaptiveSweep', startFreq, stopFreq, bodeState.finderRun.resolutionHz,
-        pulseOnMs, restGapMs, bodeState.finderObjective, bodeState.finderRun.plannedPoints, bodeState.finderRun.stagePoints, token);
+        pulseOnMs, restGapMs, bodeState.finderRun.objective ?? bodeState.finderObjective, bodeState.finderRun.plannedPoints, bodeState.finderRun.stagePoints, token);
     } else await connection.invoke('StartBodeSweep', startFreq, stopFreq, stepFreq, pulseOnMs, restGapMs, token);
   } catch (err) {
     bodeState.running = false;
@@ -2691,7 +2865,7 @@ async function stopBodeSweep() {
 }
 
 function onBodeSweepPoint(pt) {
-  if (!pt) return;
+  if (!pt || !bodeState.running) return;
   const st = pt.State ?? pt.state ?? 0;
   const valid = (pt.Valid ?? pt.valid ?? 0) !== 0;
   const stepIndex = pt.StepIndex ?? pt.stepIndex ?? 0;
@@ -2792,6 +2966,7 @@ function onBodeSweepPoint(pt) {
     if (bodeState.activeSweep === 'phase' && bodeState.coarseSweep) {
       bodeState.coarseSweep.completed = true;
       bodeState.coarseSweep.endConfiguration = { ...state.config };
+      saveCompletedPhaseSweep();
     }
     bodeState.running = false;
     updateFineExportButtons();
@@ -2807,7 +2982,7 @@ function onBodeSweepPoint(pt) {
     if (els.downloadBodeCsvBtn) els.downloadBodeCsvBtn.disabled = !hasPts;
     if (els.clearBodeBtn) els.clearBodeBtn.disabled = !hasPts;
     setBodeBadge('complete');
-    if (els.trueResonanceFinderBtn) els.trueResonanceFinderBtn.disabled = !state.connected || !bodeState.resonanceCandidate;
+    if (els.trueResonanceFinderBtn) els.trueResonanceFinderBtn.disabled = !state.connected || !bodeState.resonanceCandidate || bodeState.resonanceCandidate.objective === 'phase_minimum';
     if (bodeState.finderBaselineHz !== null) {
       const candidate = bodeState.resonanceCandidate;
       const stageStatus = bodeState.finderRun?.adaptive
@@ -2828,6 +3003,8 @@ function onBodeSweepPoint(pt) {
 
 function clearBodeResults() {
   if (bodeState.running) return;
+  try { sessionStorage.removeItem(completedPhaseSweepKey); }
+  catch { /* Storage may be disabled. */ }
   bodeState.results = [];
   bodeState.activeSweep = 'phase';
   bodeState.coarseResults = [];
@@ -3118,10 +3295,12 @@ function onDownloadBodeCsv() {
     `# Generator Source: ${getGeneratorSourceName()}`,
     `# Sweep Range: ${bodeState.coarseSweep?.startFreq ?? ''} Hz - ${bodeState.coarseSweep?.stopFreq ?? ''} Hz (Step: ${bodeState.coarseSweep?.stepFreq ?? ''} Hz)`,
     `# Pulse ON Duration: ${bodeState.coarseSweep?.pulseOnMs ?? ''} ms | Step Rest Gap: ${bodeState.coarseSweep?.restGapMs ?? ''} ms`,
-    `# PWM-current 0-Deg Crossing: ${bodeState.zeroCrossFreqHz !== null ? bodeState.zeroCrossFreqHz.toFixed(2) + ' Hz' : 'N/A'}`,
+    `# Phase 0-Deg Crossing: ${bodeState.zeroCrossFreqHz !== null ? bodeState.zeroCrossFreqHz.toFixed(2) + ' Hz' : 'N/A'}`,
     `# Target Phase Crossing: ${bodeState.targetCrossFreqHz !== null ? bodeState.targetCrossFreqHz.toFixed(2) + ' Hz' : 'N/A'}`,
+    `# Phase measurement source: ${capturedConfig?.PhaseSource ?? 'unknown'} (0=ZCD; 1=Goertzel)`,
     `# Tracking objective: ${bodeState.finderObjective}; mechanical resonance unverified`,
-    `# Selected electrical response: ${bodeState.coarseCandidate ? `${bodeState.coarseCandidate.frequencyHz.toFixed(2)} Hz; current=${bodeState.coarseCandidate.currentMa.toFixed(3)} mA; PWM_current_phase=${bodeState.coarseCandidate.phaseDeg.toFixed(4)} deg; phase_zero=${bodeState.coarseCandidate.phaseCrossingHz === null ? 'N/A' : bodeState.coarseCandidate.phaseCrossingHz.toFixed(2) + ' Hz'}; separation=${bodeState.coarseCandidate.distanceHz == null ? 'N/A' : bodeState.coarseCandidate.distanceHz.toFixed(2) + ' Hz'}` : 'N/A'}`,
+    `# Candidate type: ${bodeState.coarseCandidate?.objective ?? (bodeState.coarseCandidate ? 'current_peak' : 'N/A')}`,
+    `# Selected electrical response: ${bodeState.coarseCandidate ? `${bodeState.coarseCandidate.frequencyHz.toFixed(2)} Hz; current=${bodeState.coarseCandidate.currentMa == null ? 'N/A' : bodeState.coarseCandidate.currentMa.toFixed(3) + ' mA'}; phase=${bodeState.coarseCandidate.phaseDeg.toFixed(4)} deg; phase_zero=${bodeState.coarseCandidate.phaseCrossingHz === null ? 'N/A' : bodeState.coarseCandidate.phaseCrossingHz.toFixed(2) + ' Hz'}; separation=${bodeState.coarseCandidate.distanceHz == null ? 'N/A' : bodeState.coarseCandidate.distanceHz.toFixed(2) + ' Hz'}` : 'N/A'}`,
     `# Current measurement: fundamental peak amplitude (mA)`,
     `Step,Target_Frequency_Hz,Measured_Frequency_Hz,Phase_Degrees,Phase_Ns,Current_Peak_mA,Resonance_Candidate_Frequency_Hz,Resonance_Candidate,Accepted_Samples,Valid,Pulse_On_ms,Rest_Gap_ms,Timestamp`,
   ];
@@ -3181,9 +3360,8 @@ if (els.clearBodeBtn) els.clearBodeBtn.addEventListener('click', clearBodeResult
 if (els.bodeApplyCenterBtn) {
   els.bodeApplyCenterBtn.addEventListener('click', () => {
     if (bodeState.targetCrossFreqHz !== null && els.ddsCenterInput) {
-      const rounded = Math.round(bodeState.targetCrossFreqHz);
-      els.ddsCenterInput.value = String(rounded);
-      flashInputField(els.ddsCenterInput);
+      const rounded = Number(bodeState.targetCrossFreqHz.toFixed(2));
+      stageSweepSetting('DdsCenterFreq', rounded);
       log('info', `[Bode] Populated DDS Center Frequency input with ${rounded} Hz — click Apply in Controller Configuration to commit.`);
     }
   });
@@ -3194,9 +3372,8 @@ if (els.bodeUseTargetPhaseBtn) {
     const pt = bodeState.selectedPoint;
     if (!pt || !els.targetInput) return;
     const nsStr = pt.phaseNs.toFixed(1);
-    els.targetInput.value = nsStr;
+    stageSweepSetting('TargetPhase', Number(nsStr));
     bodeState.overrideTargetPhaseNs = parseFloat(nsStr);
-    flashInputField(els.targetInput);
     updateBodeCrossingsSummary();
     log('info', `[Bode] Populated Target Phase input with ${nsStr} ns (${pt.phaseDeg >= 0 ? '+' : ''}${pt.phaseDeg.toFixed(2)}° at ${pt.target.toFixed(1)} Hz) — click Apply (RAM) to commit.`);
   });
@@ -3206,9 +3383,8 @@ if (els.bodeUseCenterFreqBtn) {
   els.bodeUseCenterFreqBtn.addEventListener('click', () => {
     const pt = bodeState.selectedPoint;
     if (!pt || !els.ddsCenterInput) return;
-    const roundedFreq = Math.round(pt.target);
-    els.ddsCenterInput.value = String(roundedFreq);
-    flashInputField(els.ddsCenterInput);
+    const roundedFreq = Number(pt.target.toFixed(2));
+    stageSweepSetting('DdsCenterFreq', roundedFreq);
     log('info', `[Bode] Populated Center Frequency input with ${roundedFreq} Hz — click Apply (RAM) to commit.`);
   });
 }
@@ -3218,16 +3394,10 @@ if (els.bodeApplyPointRamBtn) {
     const pt = bodeState.selectedPoint;
     if (!pt) return;
     const nsStr = pt.phaseNs.toFixed(1);
-    const roundedFreq = Math.round(pt.target);
+    const roundedFreq = Number(pt.target.toFixed(2));
     bodeState.overrideTargetPhaseNs = parseFloat(nsStr);
-    if (els.targetInput) {
-      els.targetInput.value = nsStr;
-      flashInputField(els.targetInput);
-    }
-    if (els.ddsCenterInput) {
-      els.ddsCenterInput.value = String(roundedFreq);
-      flashInputField(els.ddsCenterInput);
-    }
+    stageSweepSetting('TargetPhase', Number(nsStr));
+    stageSweepSetting('DdsCenterFreq', roundedFreq);
     updateBodeCrossingsSummary();
     if (state.connected && state.config?.ReadbackComplete === true && !state.configBusy) {
       log('info', `[Bode] Applying selected operating point to RAM: Target Phase = ${nsStr} ns (${pt.phaseDeg.toFixed(2)}°), Center Freq = ${roundedFreq} Hz…`);
@@ -3572,5 +3742,6 @@ if (els.scopeDownloadCsvBtn) els.scopeDownloadCsvBtn.addEventListener('click', o
 // ---------------- Boot ----------------
 updateConfigControls();
 initCharts();
+restoreCompletedPhaseSweep();
 initSignalR();
 log('info', 'DPLL Ultrasonic DAQ UI ready');

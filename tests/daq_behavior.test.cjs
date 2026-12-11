@@ -23,7 +23,7 @@ function configuration(overrides = {}) {
   };
 }
 
-function fixture(cfg = configuration()) {
+function fixture(cfg = configuration(), storage = new Map()) {
   const elements = new Map();
   const calls = [];
   const logs = [];
@@ -49,6 +49,11 @@ function fixture(cfg = configuration()) {
   }
   const context = vm.createContext({
     DpllConfig, performance: { now: () => 0 }, setInterval: () => 1, clearInterval() {}, setTimeout() {},
+    sessionStorage: {
+      getItem: key => storage.get(key) ?? null,
+      setItem: (key, value) => storage.set(key, value),
+      removeItem: key => storage.delete(key),
+    },
     signalR: { HubConnectionState: { Connected: 'Connected' } },
     document: { getElementById: element, createElement: () => element('log-entry') },
     recordLog: (level, message) => logs.push({ level, message }),
@@ -518,6 +523,129 @@ test('bode phase response sweep invokes StartBodeSweep, plots points in deg/ns, 
 
   f.element('bodeUseCenterFreqBtn').listeners.click();
   assert.equal(f.element('ddsCenterInput').value, '28200');
+});
+
+test('completed phase sweep restores plot, candidate, and export controls without starting hardware', async () => {
+  const storage = new Map();
+  const cfg = configuration({ TargetPhase: 600 });
+  const phase = fixture(cfg, storage);
+  const start = f => {
+    f.element('bodeStartFreqInput').value = '28000';
+    f.element('bodeStopFreqInput').value = '28200';
+    f.element('bodeStepFreqInput').value = '10';
+    return f.element('startBodeBtn').listeners.click();
+  };
+  const point = (f, step, status, phaseDeg, phaseNs) => f.run(`onBodeSweepPoint({
+    State: ${status}, Valid: 1, StepIndex: ${step}, TotalSteps: 21, SampleCount: 30,
+    TargetFreqHz: ${27990 + step * 10}, MeasuredFreqHz: ${27990 + step * 10},
+    PhaseDiffNs: ${phaseNs}, PhaseDegrees: ${phaseDeg}, CurrentMagnitude_mA: ${1000 + step}
+  })`);
+  phase.run("bodeState.finderObjective = 'phase_zero'");
+  await start(phase);
+  point(phase, 1, 1, -10.4, -832);
+  assert.equal(storage.size, 0, 'partial data must not be saved as complete');
+  for (let i = 1; i <= 20; i++) point(phase, i + 1, i === 20 ? 0 : 1, i - 10.4, (i - 10.4) * 80);
+  const expectedCandidate = phase.run('bodeState.coarseCandidate.frequencyHz');
+
+  const back = fixture(configuration(), storage);
+  back.run('state.charts = { bode: { setOption(opts) { globalThis.drawnSweep = opts; } } }; restoreCompletedPhaseSweep()');
+  assert.equal(back.calls.length, 0);
+  assert.equal(back.run('bodeState.running'), false);
+  assert.equal(back.run('bodeState.coarseCandidate.frequencyHz'), expectedCandidate);
+  assert.equal(back.run('drawnSweep.series[0].data.length'), 21);
+  assert.match(back.element('bodeTargetCrossText').textContent, /28179\.0 Hz/);
+  assert.equal(back.element('bodeStatusChip').textContent, 'Complete');
+  assert.equal(back.element('downloadBodeCsvBtn').disabled, false);
+
+  point(back, 3, 0, 20, 2000); // An unsolicited terminal frame must not alter restored data.
+  assert.equal(back.run('bodeState.coarseResults.length'), 21);
+  await start(back);
+  point(back, 1, 1, -10, -1000);
+  back.run('onBodeSweepPoint({ State: 2 })');
+  const afterAbort = fixture(cfg, storage);
+  afterAbort.run('restoreCompletedPhaseSweep()');
+  assert.equal(afterAbort.run('bodeState.coarseResults.length'), 21);
+  afterAbort.element('clearBodeBtn').listeners.click();
+  const afterClear = fixture(cfg, storage);
+  afterClear.run('restoreCompletedPhaseSweep()');
+  assert.equal(afterClear.run('bodeState.coarseResults.length'), 0);
+});
+
+test('Phase Sweep shows and restores a ZCD candidate without an invented current reading', async () => {
+  const storage = new Map();
+  const cfg = configuration({ PhaseSource: 0 });
+  const f = fixture(cfg, storage);
+  f.element('bodeStartFreqInput').value = '33000';
+  f.element('bodeStopFreqInput').value = '33010';
+  f.element('bodeStepFreqInput').value = '10';
+  await f.element('startBodeBtn').listeners.click();
+  f.run('onBodeSweepPoint({ State: 1, Valid: 1, StepIndex: 1, TotalSteps: 2, TargetFreqHz: 33000, PhaseDegrees: -2 })');
+  f.run('onBodeSweepPoint({ State: 0, Valid: 1, StepIndex: 2, TotalSteps: 2, TargetFreqHz: 33010, PhaseDegrees: 3 })');
+  assert.match(f.element('bodeResonanceCandidateText').textContent, /33004\.0 Hz.*REF–ZCD phase.*current unavailable/);
+  const back = fixture(configuration({ PhaseSource: 1 }), storage);
+  back.run('restoreCompletedPhaseSweep()');
+  assert.match(back.element('bodeResonanceCandidateText').textContent, /33004\.0 Hz.*REF–ZCD/);
+});
+
+test('a tentative ZCD phase minimum is displayed and never starts refinement', async () => {
+  const storage = new Map();
+  const f = fixture(configuration({ PhaseSource: 0 }), storage);
+  f.element('bodeStartFreqInput').value = '33520';
+  f.element('bodeStopFreqInput').value = '33560';
+  f.element('bodeStepFreqInput').value = '10';
+  await f.element('startBodeBtn').listeners.click();
+  [20.8124, 14.4811, 11.4537, 13.8188, 14.5149].forEach((phaseDeg, i) => {
+    f.run(`onBodeSweepPoint({ State: ${i === 4 ? 0 : 1}, Valid: 1, StepIndex: ${i + 1},
+      TotalSteps: 5, TargetFreqHz: ${33520 + i * 10}, PhaseDegrees: ${phaseDeg}, CurrentMagnitude_mA: 0 })`);
+  });
+  assert.match(f.element('bodeResonanceCandidateText').textContent, /Tentative phase minimum.*33540\.0 Hz/);
+  assert.equal(f.run('bodeState.zeroCrossFreqHz'), null);
+  assert.equal(f.element('trueResonanceFinderBtn').disabled, true);
+  const count = f.calls.length;
+  await f.run('runTrueResonanceFinder()');
+  assert.equal(f.calls.length, count);
+  const back = fixture(configuration({ PhaseSource: 1 }), storage);
+  back.run('restoreCompletedPhaseSweep()');
+  assert.match(back.element('bodeResonanceCandidateText').textContent, /Tentative phase minimum.*33540\.0 Hz/);
+  assert.equal(back.element('trueResonanceFinderBtn').disabled, true);
+});
+
+test('sweep choice survives navigation and readback, and only Apply writes it', async () => {
+  const storage = new Map();
+  const cfg = configuration({ GeneratorSource: 2 });
+  const sweep = fixture(cfg, storage);
+  sweep.run('bodeState.selectedPoint = { target: 33510.45, phaseNs: 125.3, phaseDeg: 1.5 }');
+  sweep.element('bodeUseCenterFreqBtn').listeners.click();
+  sweep.element('bodeUseTargetPhaseBtn').listeners.click();
+  assert.equal(sweep.calls.length, 0);
+
+  const monitor = fixture(cfg, storage);
+  monitor.load(cfg);
+  assert.equal(monitor.element('ddsCenterInput').value, '33510.45');
+  assert.equal(monitor.element('targetInput').value, '125.3');
+  assert.match(monitor.element('configReadbackStatus').textContent, /Pending from Phase Sweep/);
+  assert.equal(monitor.calls.length, 0);
+  await monitor.run('onApplyConfig()');
+  assert.deepEqual(monitor.calls, [{
+    method: 'ApplyConfiguration', patch: { DdsCenterFreq: 33510.45, TargetPhase: 125.3 }
+  }]);
+
+  monitor.load({ ...cfg, DdsCenterFreq: Math.fround(33510.45), TargetPhase: Math.fround(125.3) });
+  assert.equal(storage.size, 0);
+  assert.equal(fixture({ ...cfg, DdsCenterFreq: 33900 }, storage).element('ddsCenterInput').value, '33900');
+});
+
+test('target crossing transfers only the center frequency and not to another generator source', async () => {
+  const storage = new Map();
+  const cfg = configuration({ GeneratorSource: 2 });
+  const sweep = fixture(cfg, storage);
+  sweep.run('bodeState.targetCrossFreqHz = 33610.255');
+  sweep.element('bodeApplyCenterBtn').listeners.click();
+  assert.equal(sweep.calls.length, 0);
+  assert.equal(fixture(configuration({ GeneratorSource: 1 }), storage).element('ddsCenterInput').value, String(cfg.DdsCenterFreq));
+  const monitor = fixture(cfg, storage);
+  assert.equal(Number(monitor.element('ddsCenterInput').value), Number((33610.255).toFixed(2)));
+  assert.equal(monitor.element('targetInput').value, '0.0');
 });
 
 test('ADC waveform snapshot updates UI metrics and triggers hub request', async () => {

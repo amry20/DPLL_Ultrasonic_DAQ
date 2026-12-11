@@ -63,7 +63,7 @@
 
       <div class="bode-summary-bar" id="bodeSummaryBar" hidden>
         <div class="bode-summary-items">
-          <span class="bode-summary-item">PWM-current 0° crossing: <strong id="bodeZeroCrossText" class="mono">—</strong></span>
+          <span class="bode-summary-item">Phase 0° crossing: <strong id="bodeZeroCrossText" class="mono">—</strong></span>
           <span class="bode-summary-item">Selected response: <strong id="bodeResonanceCandidateText" class="mono">—</strong></span>
           <span class="bode-summary-item">Target Phase Crossing: <strong id="bodeTargetCrossText" class="mono">—</strong></span>
         </div>
@@ -84,7 +84,7 @@
           <span id="bodeSelectedPointText" class="mono">—</span>
         </div>
         <div class="bode-selected-actions">
-          <button id="bodeUseTargetPhaseBtn" type="button" class="btn btn-ghost" style="padding: 5px 10px; font-size: 12px;" title="Copy the selected measured PWM-current phase, including any nonzero offset, into DPLL">Use measured phase as DPLL target</button>
+          <button id="bodeUseTargetPhaseBtn" type="button" class="btn btn-ghost" style="padding: 5px 10px; font-size: 12px;" title="Copy the selected measured phase, including any nonzero offset, into DPLL">Use measured phase as DPLL target</button>
           <button id="bodeUseCenterFreqBtn" type="button" class="btn btn-ghost" style="padding: 5px 10px; font-size: 12px;" title="Copy this point's Frequency (Hz) into the Center Frequency input">Use as Center Freq</button>
           <button id="bodeApplyPointRamBtn" type="button" class="btn btn-primary" style="padding: 5px 12px; font-size: 12px;" title="Set both Target Phase and Center Frequency to this point and immediately Apply to controller RAM">Apply Target Phase &amp; Center Freq (RAM)</button>
         </div>

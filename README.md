@@ -164,6 +164,14 @@ The file is written with `AutoFlush` — safe to copy/read while recording. Logg
 
 ---
 
+### Transfer a Phase Sweep result to the controller
+
+The last completed Phase Sweep is restored when you return to the page in the same browser tab. **Clear** removes the stored result. Export the CSV if you need to keep the measurements after closing the tab.
+
+After selecting a point or candidate on the Phase Sweep plot, click **Use as Center Freq**. The center-frequency draft stays in the same browser tab when you open **Monitoring and Control**. A phase staged with **Use measured phase as DPLL target** is carried over too.
+
+In Monitoring and Control, review the pending fields and click **Apply (RAM)** to send them to the connected firmware. Navigating between pages does not send any settings. Use the EEPROM save control separately if the confirmed settings should survive a device restart.
+
 ### Frequency Sweep QA record
 
 The **Frequency Sweep QA** tool sends manual DDS frequency targets and records fresh `ReferenceFrequencyHz` telemetry after each settle period. This telemetry measures the **REF input**, not the DDS output directly. Do not interpret the displayed difference as DDS frequency error without an independently verified measurement setup. Starting a sweep enters manual frequency mode; it does not restart the DPLL loop when finished.

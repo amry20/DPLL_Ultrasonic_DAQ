@@ -253,6 +253,25 @@ test('phase-zero objective can identify a crossing without a current peak', () =
   assert.equal(result.objective, 'phase_zero');
   assert.equal(result.currentPeakHz, null);
 });
+test('ZCD uses a rising phase crossing without current data, even with current peak selected', () => {
+  const c = { bodeState: { finderObjective: 'current_peak', activeSweep: 'phase',
+    coarseSweep: { configuration: { PhaseSource: 0 } } } };
+  vm.createContext(c); vm.runInContext(algorithm, c);
+  const points = [
+    { target: 33000, currentMa: 0, phaseDeg: -2, valid: true },
+    { target: 33010, phaseDeg: 3, valid: true },
+  ];
+  const candidate = c.detectBodeResonanceCandidate(points, []);
+  assert.equal(candidate.objective, 'phase_zero');
+  assert.equal(candidate.frequencyHz, 33004);
+  assert.equal(candidate.currentMa, null);
+  assert.equal(c.detectBodeResonanceCandidate([
+    points[0], { target: 33005, phaseDeg: 0, valid: false }, points[1]
+  ], []), null);
+  assert.equal(c.detectBodeResonanceCandidate([
+    { ...points[0], phaseDeg: -179 }, { ...points[1], phaseDeg: 179 }
+  ], []), null);
+});
 test('phase-zero objective rejects phase wrap and a missing-data gap', () => {
   const c = { bodeState: { finderObjective: 'phase_zero', activeSweep: 'phase', finderTrackHz: null } };
   vm.createContext(c); vm.runInContext(algorithm, c);
@@ -260,5 +279,39 @@ test('phase-zero objective rejects phase wrap and a missing-data gap', () => {
     phaseDeg: i < 10 ? -179 : 179, valid: true }));
   assert.equal(c.detectBodeResonanceCandidate(points, []), null);
   points.forEach((p, i) => { p.phaseDeg = i - 10.4; p.valid = i < 9 || i > 12; });
+  assert.equal(c.detectBodeResonanceCandidate(points, []), null);
+});
+
+test('a phase-only sweep can report a tentative minimum without claiming a zero crossing', () => {
+  const c = { bodeState: { finderObjective: 'current_peak', activeSweep: 'phase',
+    coarseSweep: { stepFreq: 10, configuration: { PhaseSource: 0 } } } };
+  vm.createContext(c); vm.runInContext(algorithm, c);
+  // Measured points around the minimum in the Test_Find_Candidate capture.
+  const points = [19.3917, 18.9271, 20.8124, 14.4811, 11.4537, 13.8188, 14.5149, 17.2063]
+    .map((phaseDeg, i) => ({ target: 33500 + i * 10, phaseDeg, currentMa: 0, valid: true }));
+  const candidate = c.detectBodeResonanceCandidate(points, []);
+  assert.equal(candidate.objective, 'phase_minimum');
+  assert.equal(candidate.frequencyHz, 33540);
+  assert.equal(candidate.phaseDeg, 11.4537);
+  assert.equal(candidate.phaseCrossingHz, null);
+  assert.equal(candidate.currentMa, null);
+  c.bodeState.coarseSweep.configuration = {};
+  assert.equal(c.detectBodeResonanceCandidate(points, []).frequencyHz, 33540);
+  c.bodeState.coarseSweep.configuration.PhaseSource = 1;
+  assert.equal(c.detectBodeResonanceCandidate(points, []), null);
+});
+
+test('phase minimum requires adjacent valid shoulders and does not fall back during fine sweeps', () => {
+  const c = { bodeState: { finderObjective: 'current_peak', activeSweep: 'phase',
+    coarseSweep: { stepFreq: 10, configuration: { PhaseSource: 0 } } } };
+  vm.createContext(c); vm.runInContext(algorithm, c);
+  const sweep = phases => phases.map((phaseDeg, i) => ({ target: 33520 + i * 10, phaseDeg, valid: true }));
+  assert.equal(c.detectBodeResonanceCandidate(sweep([20, 17, 12, 9, 5]), []), null);
+  assert.equal(c.detectBodeResonanceCandidate(sweep([20, 20, 5, 20, 20]), []), null);
+  assert.equal(c.detectBodeResonanceCandidate(sweep([20, 19.8, 19.6, 19.8, 20]), []), null);
+  const points = sweep([20, 14, 11, 13, 18]);
+  assert.equal(c.detectBodeResonanceCandidate(points.filter((_, i) => i !== 1), []), null);
+  assert.equal(c.detectBodeResonanceCandidate(points.map((p, i) => i === 1 ? { ...p, valid: false } : p), []), null);
+  c.bodeState.activeSweep = 'fine';
   assert.equal(c.detectBodeResonanceCandidate(points, []), null);
 });

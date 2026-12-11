@@ -1,6 +1,8 @@
 using System.Buffers.Binary;
 using System.Text.Json;
 using DPLL_Ultrasonic_DAQ.Protocol;
+using DPLL_Ultrasonic_DAQ.Services;
+using System.Globalization;
 
 void Check(bool condition) { if (!condition) throw new Exception("Bode protocol check failed"); }
 void Float(byte[] bytes, int offset, float value) =>
@@ -28,3 +30,23 @@ Check(legacy.RefinementStage == null && legacy.PointRole == 0);
 Check(legacy.ReferenceCurrentChangePct == null && legacy.AdaptiveCandidateHz == null);
 Check(legacy.CurrentMagnitude_mA == 852 && legacy.AdaptiveBracketHz == 1.875f);
 Console.WriteLine("Bode protocol checks passed: extended payload, absent candidate, JSON serialization, legacy payload.");
+
+using var logger = new CsvLoggerService();
+var dataDirectory = Path.Combine(AppContext.BaseDirectory, "data");
+Directory.CreateDirectory(dataDirectory);
+var now = DateTime.Now;
+var existingLogs = new List<string>();
+for (int seconds = -1; seconds <= 5; seconds++)
+{
+    var stamp = now.AddSeconds(seconds).ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture);
+    var existing = Path.Combine(dataDirectory, stamp + ".csv");
+    File.WriteAllText(existing, "previous recording");
+    existingLogs.Add(existing);
+}
+if (!logger.Start()) throw new Exception("CSV logger did not start.");
+var newLog = logger.Stop();
+if (newLog is null || existingLogs.Contains(newLog) ||
+    existingLogs.Any(file => File.ReadAllText(file) != "previous recording") ||
+    !File.ReadAllText(newLog).StartsWith("Timestamp_ms,", StringComparison.Ordinal))
+    throw new Exception("CSV logger did not preserve existing recordings.");
+Console.WriteLine("CSV recording collision check passed.");

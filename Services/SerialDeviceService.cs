@@ -37,14 +37,13 @@ public sealed class SerialDeviceService : IDisposable
     private SerialOptions _options;
     private readonly IDisposable? _changeSubscription;
 
-    private readonly object _writeLock = new();
+    private readonly object _connectionLock = new();
     private readonly List<byte> _rxBuffer = new(2048);
 
-    private SerialPort? _port;
-    private CancellationTokenSource? _readCts;
-    private Task? _readTask;
+    private volatile SerialPort? _port;
+    private CancellationTokenSource? _connectionCts;
     private string? _requestedPort;
-    private bool _streamEnabled;
+    private int _requestedBaudRate;
 
     private DeviceConnectionState _state = DeviceConnectionState.Disconnected;
     private DpllTelemetry? _latest;
@@ -97,54 +96,36 @@ public sealed class SerialDeviceService : IDisposable
 
     private void OnOptionsChanged(SerialOptions next)
     {
-        _logger.LogInformation("Serial configuration changed: port={P}, baud={B}", next.PortName, next.BaudRate);
-        _options = next;
-        ApplyConfiguredPort();
+        lock (_connectionLock)
+        {
+            _logger.LogInformation("Serial configuration changed: port={P}, baud={B}", next.PortName, next.BaudRate);
+            _options = next;
+            SetRequestedPort(next.PortName);
+        }
     }
 
     /// <summary>Start the configured link (called once at application startup).</summary>
-    public void Start() => ApplyConfiguredPort();
-
-    /// <summary>Stop the link and unsubscribe from configuration changes.</summary>
-    public void Stop()
+    public void Start()
     {
-        _requestedPort = null;
-        ClosePort();
-        SetState(DeviceConnectionState.Disconnected, null);
+        lock (_connectionLock) { SetRequestedPort(_options.PortName); }
     }
 
-    private void ApplyConfiguredPort()
+    /// <summary>Stop the link and its current reconnect loop.</summary>
+    public void Stop()
     {
-        if (_disposed)
-        {
-            return;
-        }
-        var portName = _options.PortName;
-
-        // Re-point the link.
-        if (string.Equals(_requestedPort, portName, StringComparison.OrdinalIgnoreCase))
-        {
-            // same port — leave the connect loop alone
-        }
-        else
-        {
-            _requestedPort = portName;
-            ClosePort();
-            if (!string.IsNullOrWhiteSpace(portName))
-            {
-                _logger.LogInformation("Auto-connecting to {Port} at {Baud} baud...", portName, _options.BaudRate);
-                _ = Task.Run(TryOpenLoop);
-            }
-        }
-
-        UpdateConnectionState();
+        lock (_connectionLock) { SetRequestedPort(null); }
     }
 
     /// <summary>Current overall connection state.</summary>
     public DeviceConnectionState State => _state;
 
+    internal Task SendConnectionState(Func<DeviceConnectionState, string?, Task> send)
+    {
+        lock (_connectionLock) { return send(_state, _stateDetail); }
+    }
+
     /// <summary>The COM port in use (or being connected to).</summary>
-    public string? PortName => _requestedPort;
+    public string? PortName => _port?.PortName ?? _requestedPort;
 
     /// <summary>Latest telemetry sample, or null if none received yet.</summary>
     public DpllTelemetry? Latest => _latest;
@@ -158,124 +139,121 @@ public sealed class SerialDeviceService : IDisposable
     /// <summary>List detected serial ports.</summary>
     public static IReadOnlyList<string> GetAvailablePorts() => SerialPort.GetPortNames();
 
-    // ------------------------------------------------------------------
-    // Connection management
-    // ------------------------------------------------------------------
-
     /// <summary>Open the serial link (binary opcode traffic only).</summary>
     public void Connect(string portName)
     {
-        ThrowIfDisposed();
-        if (string.IsNullOrWhiteSpace(portName))
+        ArgumentException.ThrowIfNullOrWhiteSpace(portName);
+        lock (_connectionLock)
         {
-            throw new ArgumentException("Port name is required.", nameof(portName));
+            ThrowIfDisposed();
+            SetRequestedPort(portName);
         }
-
-        _requestedPort = portName;
-        _logger.LogInformation("Connecting to {Port} at {Baud} baud...", portName, _options.BaudRate);
-
-        ClosePort();
-        _ = Task.Run(TryOpenLoop);
     }
 
     /// <summary>Close the link and stop auto-reconnect.</summary>
-    public void Disconnect()
+    public void Disconnect() => Stop();
+
+    // Caller holds _connectionLock.
+    private void SetRequestedPort(string? portName)
     {
-        ThrowIfDisposed();
-        _requestedPort = null;
+        portName = string.IsNullOrWhiteSpace(portName) ? null : portName;
+        var baudRate = _options.BaudRate;
+        if (_disposed || (string.Equals(_requestedPort, portName, StringComparison.OrdinalIgnoreCase) &&
+            _requestedBaudRate == baudRate))
+            return;
+
+        _connectionCts?.Cancel();
+        _connectionCts = null;
+        _requestedPort = portName;
+        _requestedBaudRate = baudRate;
         ClosePort();
-        SetState(DeviceConnectionState.Disconnected, null);
-    }
 
-    private readonly object _connectLock = new();
-    private bool _isConnectingLoopRunning = false;
-
-    private void TryOpenLoop()
-    {
-        lock (_connectLock)
+        if (portName is null)
         {
-            if (_isConnectingLoopRunning)
-            {
-                return;
-            }
-            _isConnectingLoopRunning = true;
+            SetState(DeviceConnectionState.Disconnected, null);
+            return;
         }
 
+        SetState(DeviceConnectionState.Connecting, portName);
+        var connection = new CancellationTokenSource();
+        _connectionCts = connection;
+        _ = Task.Run(() => RunConnectionAsync(portName, baudRate, connection));
+    }
+
+    private async Task RunConnectionAsync(string requested, int baudRate, CancellationTokenSource connection)
+    {
+        var token = connection.Token;
         try
         {
-            while (!_disposed && !string.IsNullOrEmpty(_requestedPort))
+            while (!token.IsCancellationRequested)
             {
-                string requested = _requestedPort;
-                string? port = null;
                 try
                 {
-                    SetState(DeviceConnectionState.Connecting, requested);
-
-                    if (string.Equals(requested, "AUTO", StringComparison.OrdinalIgnoreCase))
+                    SerialPort port;
+                    lock (_connectionLock)
                     {
-                        port = FindAutoPort();
-                        if (string.IsNullOrEmpty(port))
-                        {
-                            throw new IOException("No compatible DPLL USB Serial device detected.");
-                        }
-                    }
-                    else
-                    {
-                        port = requested;
-                        if (!SerialPort.GetPortNames().Contains(port, StringComparer.OrdinalIgnoreCase))
-                        {
-                            throw new IOException($"Port '{port}' is not available.");
-                        }
+                        token.ThrowIfCancellationRequested();
+                        SetState(DeviceConnectionState.Connecting, requested);
+                        port = OpenPort(requested, baudRate);
+                        _port = port;
+                        SetState(DeviceConnectionState.Connected, port.PortName);
                     }
 
-                    var portObj = new SerialPort(port, _options.BaudRate, Parity.None, 8, StopBits.One)
-                    {
-                        ReadTimeout = 1000,
-                        WriteTimeout = 1000,
-                        DtrEnable = true,
-                        RtsEnable = true
-                    };
-                    portObj.Open();
-
-                    lock (_writeLock)
-                    {
-                        _port = portObj;
-                    }
-                    _rxBuffer.Clear();
-
-                    _readCts = new CancellationTokenSource();
-                    _readTask = Task.Run(() => ReadLoopAsync(portObj, _readCts.Token));
-
-                    _streamEnabled = false;
-                    _logger.LogInformation("Connected to {Port}. Running startup sequence: version probe → config refresh → stream enable.", port);
-                    UpdateConnectionState();
-
-                    // Startup order: 1) GET_VERSION probe first to confirm the binary
-                    // link is alive, 2) pull configuration via PACED GET requests
-                    // (retry the whole set if any reply is lost), 3) only at the very
-                    // end enable the telemetry stream so firmware is idle during the
-                    // queries and every reply is the direct answer to a request.
-                    _ = RunStartupSequenceAsync();
-                    return;
+                    var read = ReadLoopAsync(port, token);
+                    _ = RunStartupSequenceAsync(port);
+                    await read.ConfigureAwait(false);
+                    if (!token.IsCancellationRequested)
+                        throw new IOException("The DPLL serial port closed.");
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (!token.IsCancellationRequested)
                 {
-                    _logger.LogWarning(ex, "Failed to connect to {Port}: {Message}. Retrying in {Delay} ms...",
-                        port ?? requested, ex.Message, _options.ReconnectDelayMs);
-                    ClosePort();
-                    SetState(DeviceConnectionState.Error, ex.Message);
-
-                    try { Thread.Sleep(_options.ReconnectDelayMs); }
-                    catch (ThreadInterruptedException) { return; }
+                    lock (_connectionLock)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        ClosePort();
+                        SetState(DeviceConnectionState.Error, ex.Message);
+                    }
+                    _logger.LogWarning(ex, "Serial link to {Port} failed. Reconnecting.", requested);
+                    await Task.Delay(_options.ReconnectDelayMs, token).ConfigureAwait(false);
                 }
             }
+        }
+        catch (Exception) when (token.IsCancellationRequested)
+        {
+            // The requested port changed or the service stopped.
         }
         finally
         {
-            lock (_connectLock)
+            lock (_connectionLock)
             {
-                _isConnectingLoopRunning = false;
+                if (ReferenceEquals(_connectionCts, connection))
+                    _connectionCts = null;
+                connection.Dispose();
             }
+        }
+    }
+
+    private static SerialPort OpenPort(string requested, int baudRate)
+    {
+        var portName = string.Equals(requested, "AUTO", StringComparison.OrdinalIgnoreCase)
+            ? FindAutoPort() ?? throw new IOException("No compatible DPLL USB Serial device detected.")
+            : requested;
+        var port = new SerialPort(portName, baudRate, Parity.None, 8, StopBits.One)
+        {
+            ReadTimeout = 1000,
+            WriteTimeout = 1000,
+            DtrEnable = true,
+            RtsEnable = true
+        };
+        try
+        {
+            port.Open();
+            return port;
+        }
+        catch
+        {
+            port.Dispose();
+            throw;
         }
     }
 
@@ -326,60 +304,39 @@ public sealed class SerialDeviceService : IDisposable
         return available.FirstOrDefault();
     }
 
+    // Caller holds _connectionLock.
     private void ClosePort()
     {
-        _readCts?.Cancel();
-        _readTask = null;
+        var port = _port;
+        _port = null;
+        try { port?.Dispose(); }
+        catch (Exception ex) { _logger.LogDebug(ex, "Error disposing the serial port."); }
 
-        lock (_writeLock)
-        {
-            var p = _port;
-            _port = null;
-            try { p?.Close(); } catch { /* ignore */ }
-            try { p?.Dispose(); } catch { /* ignore */ }
-        }
-        _readCts?.Dispose();
-        _readCts = null;
-        _streamEnabled = false;
         _rxBuffer.Clear();
-        // Never reuse another connection's version, gain bank, or optional capabilities.
         _config = null;
+        _latest = null;
+        LastSonicationStatus = null;
+        LatestAdcSnapshot = null;
+        lock (_pendingLock)
+        {
+            foreach (var request in _pendingGets.Values) request.TrySetCanceled();
+            foreach (var request in _rawPending.Values) request.TrySetCanceled();
+            _pendingGets.Clear();
+            _rawPending.Clear();
+        }
     }
 
-    private void UpdateConnectionState()
-    {
-        bool up = !string.IsNullOrEmpty(_requestedPort) && _port is { IsOpen: true };
-
-        DeviceConnectionState next;
-        string? detail = null;
-
-        if (!string.IsNullOrEmpty(_requestedPort) && !up)
-        {
-            next = _port is null ? DeviceConnectionState.Connecting : DeviceConnectionState.Error;
-            detail = _requestedPort;
-        }
-        else if (up)
-        {
-            next = DeviceConnectionState.Connected;
-            detail = _requestedPort;
-        }
-        else
-        {
-            next = DeviceConnectionState.Disconnected;
-        }
-
-        SetState(next, detail);
-    }
+    private string? _stateDetail;
 
     private void SetState(DeviceConnectionState state, string? detail)
     {
-        if (_state != state)
-        {
-            _state = state;
-            _logger.LogInformation("Connection state -> {State} ({Detail})", state, detail);
-            try { ConnectionChanged?.Invoke(state, detail); }
-            catch (Exception ex) { _logger.LogError(ex, "ConnectionChanged handler threw."); }
-        }
+        if (_state == state && _stateDetail == detail) return;
+
+        _state = state;
+        _stateDetail = detail;
+        _logger.LogInformation("Connection state -> {State} ({Detail})", state, detail);
+        try { ConnectionChanged?.Invoke(state, detail); }
+        catch (Exception ex) { _logger.LogError(ex, "ConnectionChanged handler threw."); }
     }
 
     // ------------------------------------------------------------------
@@ -390,47 +347,26 @@ public sealed class SerialDeviceService : IDisposable
     private async Task ReadLoopAsync(SerialPort port, CancellationToken token)
     {
         byte[] chunk = new byte[2048];
-        try
+        while (!token.IsCancellationRequested && port.IsOpen)
         {
-            while (!token.IsCancellationRequested && port.IsOpen)
+            int n = await port.BaseStream.ReadAsync(chunk.AsMemory(), token).ConfigureAwait(false);
+            if (n <= 0)
+                throw new IOException("The DPLL serial stream ended.");
+
+            lock (_connectionLock)
             {
-                int n = await port.BaseStream.ReadAsync(chunk.AsMemory(0, chunk.Length), token).ConfigureAwait(false);
-                if (n <= 0)
-                {
-                    await Task.Delay(5, token).ConfigureAwait(false);
-                    continue;
-                }
+                if (!ReferenceEquals(port, _port)) return;
 
                 _logger.LogDebug("RX {N} bytes: {Hex}", n, Convert.ToHexString(chunk, 0, n));
-
                 for (int i = 0; i < n; i++)
-                {
                     _rxBuffer.Add(chunk[i]);
-                }
 
-                // Parse any complete packets now available (several large
-                // snapshot frames may be queued back-to-back).
                 TryParsePackets();
-
-                // Safety bound AFTER parsing: only garbage can remain this large.
                 if (_rxBuffer.Count > DpllProtocol.MaxPacketSize * 4)
                 {
                     _logger.LogWarning("Binary buffer overflowed ({Count} bytes) — dropping as invalid data", _rxBuffer.Count);
                     _rxBuffer.Clear();
                 }
-            }
-        }
-        catch (OperationCanceledException)
-        {
-            // Normal shutdown.
-        }
-        catch (Exception ex) when (!token.IsCancellationRequested)
-        {
-            _logger.LogWarning("Read loop ended: {Message}", ex.Message);
-            if (!_disposed && !string.IsNullOrEmpty(_requestedPort))
-            {
-                ClosePort();
-                _ = Task.Run(TryOpenLoop);
             }
         }
     }
@@ -657,7 +593,7 @@ public sealed class SerialDeviceService : IDisposable
                     CompletePendingGet(opcode);
                     try { EepromActionCompleted?.Invoke("load", ok); }
                     catch (Exception ex) { _logger.LogError(ex, "EepromActionCompleted handler threw."); }
-                    RefreshConfiguration();
+                    _ = RefreshConfigurationInBackgroundAsync();
                     break;
                 }
 
@@ -668,7 +604,7 @@ public sealed class SerialDeviceService : IDisposable
                     CompletePendingGet(opcode);
                     try { EepromActionCompleted?.Invoke("reset", ok); }
                     catch (Exception ex) { _logger.LogError(ex, "EepromActionCompleted handler threw."); }
-                    RefreshConfiguration();
+                    _ = RefreshConfigurationInBackgroundAsync();
                     break;
                 }
 
@@ -683,6 +619,12 @@ public sealed class SerialDeviceService : IDisposable
 
                 case Opcode.BODE_SWEEP_POINT:
                 {
+                    if (payload.Length < DpllProtocol.MinBodeSweepPointPayloadSize || payload[0] > 2)
+                    {
+                        _logger.LogWarning("Ignoring malformed Bode sweep status.");
+                        break;
+                    }
+
                     var bodePoint = DpllProtocol.DecodeBodeSweepPoint(payload);
                     try { BodeSweepPointReceived?.Invoke(bodePoint); }
                     catch (Exception ex) { _logger.LogError(ex, "BodeSweepPointReceived handler threw."); }
@@ -778,19 +720,25 @@ public sealed class SerialDeviceService : IDisposable
         await _rawRequestLock.WaitAsync().ConfigureAwait(false);
         try
         {
-            if (_port is not { IsOpen: true })
-                throw new InvalidOperationException("DPLL serial connection is not open.");
             var tcs = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
-            lock (_pendingLock) { _rawPending[opcode] = tcs; }
             try
             {
-                SendBinary(opcode, payload);
+                lock (_connectionLock)
+                {
+                    RequireOpenPort();
+                    lock (_pendingLock) { _rawPending[opcode] = tcs; }
+                    SendBinary(opcode, payload);
+                }
                 return await tcs.Task.WaitAsync(TimeSpan.FromMilliseconds(2000)).ConfigureAwait(false);
             }
             catch (TimeoutException ex)
             {
                 throw new InvalidOperationException(
                     "No raw-capture reply: flash the matching diagnostic firmware, or check the serial link.", ex);
+            }
+            catch (OperationCanceledException ex)
+            {
+                throw new InvalidOperationException("The DPLL serial connection closed during raw capture.", ex);
             }
             finally
             {
@@ -920,22 +868,26 @@ public sealed class SerialDeviceService : IDisposable
 
     /// <summary>Enable or disable the firmware telemetry stream (opcode 0x0017).
     /// Returns true when firmware confirms the state change via GET_ALLOW_SEND_STREAM reply.</summary>
-    public void EnableStream(bool enable) => _ = EnableStreamAsync(enable);
+    public Task EnableStreamAsync(bool enable) => EnableStreamAsync(enable, _port);
 
-    private async Task EnableStreamAsync(bool enable)
+    private async Task EnableStreamAsync(bool enable, SerialPort? sessionPort)
     {
-        _streamEnabled = enable;
+        if (sessionPort is null) throw new InvalidOperationException("DPLL serial connection is not open.");
+        await _configurationLock.WaitAsync().ConfigureAwait(false);
         var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        lock (_pendingLock) { _pendingGets[Opcode.GET_ALLOW_SEND_STREAM] = tcs; }
-        SendBinary(Opcode.SET_ALLOW_SEND_STREAM, [enable ? (byte)1 : (byte)0]);
         try
         {
+            lock (_connectionLock)
+            {
+                lock (_pendingLock) { _pendingGets[Opcode.GET_ALLOW_SEND_STREAM] = tcs; }
+                SendBinary(Opcode.SET_ALLOW_SEND_STREAM, [enable ? (byte)1 : (byte)0], sessionPort);
+            }
             await tcs.Task.WaitAsync(TimeSpan.FromMilliseconds(500)).ConfigureAwait(false);
         }
-        catch (TimeoutException)
+        finally
         {
-            lock (_pendingLock) { _pendingGets.Remove(Opcode.GET_ALLOW_SEND_STREAM); }
-            _logger.LogWarning("SET_ALLOW_SEND_STREAM: no ACK from firmware within 500 ms.");
+            RemovePendingGet(Opcode.GET_ALLOW_SEND_STREAM, tcs);
+            _configurationLock.Release();
         }
     }
 
@@ -945,76 +897,95 @@ public sealed class SerialDeviceService : IDisposable
     /// RX buffer never has to hold a multi-packet burst.
     /// Returns true when every GET was answered.
     /// </summary>
-    public void RefreshConfiguration() => _ = RefreshConfigurationAsync();
+    public void RefreshConfiguration() => _ = RefreshConfigurationInBackgroundAsync();
 
-    private async Task<bool> RefreshConfigurationAsync()
+    private async Task<bool> RefreshConfigurationAsync(SerialPort? sessionPort)
     {
         await _configurationLock.WaitAsync().ConfigureAwait(false);
-        try { return await RefreshConfigurationCoreAsync().ConfigureAwait(false); }
+        try { return await RefreshConfigurationCoreAsync(sessionPort).ConfigureAwait(false); }
         finally { _configurationLock.Release(); }
+    }
+
+    private async Task RefreshConfigurationInBackgroundAsync()
+    {
+        try { await RefreshConfigurationAsync(_port).ConfigureAwait(false); }
+        catch (Exception ex) { _logger.LogWarning(ex, "Configuration readback failed."); }
     }
 
     // Caller holds _configurationLock. Optional GETs do not cause startup retries
     // on older firmware whose GET_VERSION may still be the ambiguous v2.0.0.
-    private async Task<bool> RefreshConfigurationCoreAsync()
+    private async Task<bool> RefreshConfigurationCoreAsync(SerialPort? sessionPort)
     {
-        if (_disposed || _port is not { IsOpen: true }) return false;
-        var sessionPort = _port;
-        _config ??= new DpllConfiguration();
-        _config.ReadbackComplete = false;
-        PublishConfiguration();
+        DpllConfiguration config;
+        lock (_connectionLock)
+        {
+            if (!ReferenceEquals(sessionPort, _port) || sessionPort is not { IsOpen: true }) return false;
+            config = _config ??= new DpllConfiguration();
+            config.ReadbackComplete = false;
+            PublishConfiguration();
+        }
         bool allOk = true;
         foreach (var opcode in ConfigGetOpcodeOrder)
         {
-            if (!ReferenceEquals(sessionPort, _port)) { allOk = false; break; }
-            if (!await RequestGetAsync(opcode).ConfigureAwait(false)) allOk = false;
-            if (_disposed || _port is not { IsOpen: true }) break;
+            if (!ReferenceEquals(sessionPort, _port)) return false;
+            if (!await RequestGetAsync(opcode, sessionPort: sessionPort).ConfigureAwait(false)) allOk = false;
         }
-        if (_config is null) return false;
-        _config.ReferenceCaptureEdge = null;
-        _config.ZcdCaptureEdge = null;
-        _config.TrackingDirection = null;
-        bool edgesRead = await RequestGetAsync(Opcode.GET_CAPTURE_EDGE, optional: true).ConfigureAwait(false);
-        if (_config is not null && !edgesRead)
+        if (!ReferenceEquals(sessionPort, _port)) return false;
+        config.ReferenceCaptureEdge = null;
+        config.ZcdCaptureEdge = null;
+        config.TrackingDirection = null;
+        bool edgesRead = await RequestGetAsync(Opcode.GET_CAPTURE_EDGE, optional: true, sessionPort: sessionPort).ConfigureAwait(false);
+        if (!edgesRead)
         {
-            _config.ReferenceCaptureEdge = null;
-            _config.ZcdCaptureEdge = null;
+            config.ReferenceCaptureEdge = null;
+            config.ZcdCaptureEdge = null;
         }
-        bool directionRead = await RequestGetAsync(Opcode.GET_TRACKING_DIR, optional: true).ConfigureAwait(false);
-        if (_config is not null && !directionRead) _config.TrackingDirection = null;
-        bool phaseSrcRead = await RequestGetAsync(Opcode.GET_PHASE_SOURCE, optional: true).ConfigureAwait(false);
-        if (_config is not null && !phaseSrcRead) _config.PhaseSource = null;
-        bool burdenRead = await RequestGetAsync(Opcode.GET_GOERTZEL_BURDEN, optional: true).ConfigureAwait(false);
-        if (_config is not null && !burdenRead)
+        bool directionRead = await RequestGetAsync(Opcode.GET_TRACKING_DIR, optional: true, sessionPort: sessionPort).ConfigureAwait(false);
+        if (!directionRead) config.TrackingDirection = null;
+        bool phaseSrcRead = await RequestGetAsync(Opcode.GET_PHASE_SOURCE, optional: true, sessionPort: sessionPort).ConfigureAwait(false);
+        if (!phaseSrcRead) config.PhaseSource = null;
+        bool burdenRead = await RequestGetAsync(Opcode.GET_GOERTZEL_BURDEN, optional: true, sessionPort: sessionPort).ConfigureAwait(false);
+        if (!burdenRead)
         {
-            _config.BurdenResistanceOhms = null;
-            _config.BurdenCapacitanceNf = null;
-            _config.CtSecondaryInductanceMh = null;
-            _config.CtTurnsRatio = null;
-            _config.FrontEndAttenuation = null;
-            _config.GoertzelPhaseOffsetDeg = null;
-            _config.BurdenCompEnabled = null;
-            _config.RefResistanceOhms = null;
-            _config.RefCapacitanceNf = null;
-            _config.RefCompEnabled = null;
+            config.BurdenResistanceOhms = null;
+            config.BurdenCapacitanceNf = null;
+            config.CtSecondaryInductanceMh = null;
+            config.CtTurnsRatio = null;
+            config.FrontEndAttenuation = null;
+            config.GoertzelPhaseOffsetDeg = null;
+            config.BurdenCompEnabled = null;
+            config.RefResistanceOhms = null;
+            config.RefCapacitanceNf = null;
+            config.RefCompEnabled = null;
         }
-        if (_config is null) return false;
-        _config.ReadbackComplete = allOk && !_disposed && ReferenceEquals(sessionPort, _port) && _port is { IsOpen: true };
-        PublishConfiguration();
-        return _config.ReadbackComplete;
+        lock (_connectionLock)
+        {
+            if (!ReferenceEquals(sessionPort, _port)) return false;
+            config.ReadbackComplete = allOk && sessionPort.IsOpen;
+            PublishConfiguration();
+            return config.ReadbackComplete;
+        }
     }
 
-    private async Task<bool> RequestGetAsync(ushort opcode, bool optional = false, int timeoutMs = 500)
+    private async Task<bool> RequestGetAsync(ushort opcode, bool optional = false, int timeoutMs = 500, SerialPort? sessionPort = null)
     {
-        var sessionPort = _port;
-        if (_disposed || sessionPort is not { IsOpen: true }) return false;
+        sessionPort ??= _port;
+        if (sessionPort is not { IsOpen: true }) return false;
         var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        lock (_pendingLock) { _pendingGets[opcode] = tcs; }
-        SendBinary(opcode, default);
         try
         {
+            lock (_connectionLock)
+            {
+                if (!ReferenceEquals(sessionPort, _port)) return false;
+                lock (_pendingLock) { _pendingGets[opcode] = tcs; }
+                SendBinary(opcode, default, sessionPort);
+            }
             await tcs.Task.WaitAsync(TimeSpan.FromMilliseconds(timeoutMs)).ConfigureAwait(false);
             return ReferenceEquals(sessionPort, _port) && sessionPort.IsOpen;
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
         }
         catch (TimeoutException)
         {
@@ -1026,24 +997,27 @@ public sealed class SerialDeviceService : IDisposable
         }
         finally
         {
-            lock (_pendingLock)
-            {
-                if (_pendingGets.TryGetValue(opcode, out var pending) && ReferenceEquals(pending, tcs))
-                    _pendingGets.Remove(opcode);
-            }
+            RemovePendingGet(opcode, tcs);
+        }
+    }
+
+    private void RemovePendingGet(ushort opcode, TaskCompletionSource request)
+    {
+        lock (_pendingLock)
+        {
+            if (_pendingGets.TryGetValue(opcode, out var pending) && ReferenceEquals(pending, request))
+                _pendingGets.Remove(opcode);
         }
     }
 
     /// <summary>Send a GET_VERSION probe. Returns true when the firmware replied.</summary>
-    public void ProbeFirmware() => _ = ProbeFirmwareAsync();
-
-    private async Task<bool> ProbeFirmwareAsync()
+    private async Task<bool> ProbeFirmwareAsync(SerialPort sessionPort)
     {
         await _configurationLock.WaitAsync().ConfigureAwait(false);
         try
         {
-            var ok = await RequestGetAsync(Opcode.GET_VERSION, timeoutMs: 3000).ConfigureAwait(false);
-            PublishConfiguration();
+            var ok = await RequestGetAsync(Opcode.GET_VERSION, timeoutMs: 3000, sessionPort: sessionPort).ConfigureAwait(false);
+            if (ReferenceEquals(sessionPort, _port)) PublishConfiguration();
             return ok;
         }
         finally { _configurationLock.Release(); }
@@ -1068,13 +1042,13 @@ public sealed class SerialDeviceService : IDisposable
     ///   2. PACED config refresh — retried from scratch if any GET reply is lost.
     ///   3. Enable telemetry stream — last, only after config is complete.
     /// </summary>
-    private async Task RunStartupSequenceAsync()
+    private async Task RunStartupSequenceAsync(SerialPort sessionPort)
     {
         try
         {
             // 1) Version probe first. If the firmware never answers, the link is
             //    not usable — do not request config or start the stream.
-            if (!await ProbeFirmwareAsync().ConfigureAwait(false))
+            if (!await ProbeFirmwareAsync(sessionPort).ConfigureAwait(false))
             {
                 _logger.LogWarning("Startup aborted: firmware did not answer GET_VERSION.");
                 return;
@@ -1084,7 +1058,8 @@ public sealed class SerialDeviceService : IDisposable
             const int maxAttempts = 3;
             for (int attempt = 1; attempt <= maxAttempts; attempt++)
             {
-                if (await RefreshConfigurationAsync().ConfigureAwait(false))
+                if (!ReferenceEquals(sessionPort, _port)) return;
+                if (await RefreshConfigurationAsync(sessionPort).ConfigureAwait(false))
                 {
                     break;
                 }
@@ -1099,42 +1074,53 @@ public sealed class SerialDeviceService : IDisposable
             }
 
             // 3) Telemetry stream — last, so firmware stays idle during the queries.
-            if (!_disposed)
-            {
-                await EnableStreamAsync(true).ConfigureAwait(false);
-            }
+            if (ReferenceEquals(sessionPort, _port))
+                await EnableStreamAsync(true, sessionPort).ConfigureAwait(false);
         }
-        catch (Exception ex) when (!_disposed)
+        catch (Exception ex)
         {
-            _logger.LogWarning("Startup sequence failed: {Message}", ex.Message);
+            if (ReferenceEquals(sessionPort, _port))
+                _logger.LogWarning(ex, "Startup sequence failed.");
         }
     }
 
     /// <summary>Send a raw binary packet on the serial port.</summary>
-    public void SendBinary(ushort opcode, ReadOnlySpan<byte> payload)
+    public void SendBinary(ushort opcode, ReadOnlySpan<byte> payload, SerialPort? sessionPort = null)
     {
-        if (_disposed)
+        lock (_connectionLock)
         {
-            return;
-        }
-        var packet = DpllProtocol.BuildPacket(opcode, 0, payload);
-        lock (_writeLock)
-        {
-            var p = _port;
-            if (p is null || !p.IsOpen)
-            {
-                _logger.LogDebug("Binary write dropped: port not open (opcode 0x{Opcode:X4})", opcode);
-                return;
-            }
+            var port = RequireOpenPort();
+            if (sessionPort is not null && !ReferenceEquals(port, sessionPort))
+                throw new InvalidOperationException("The DPLL serial connection changed.");
+
+            var packet = DpllProtocol.BuildPacket(opcode, 0, payload);
             try
             {
-                p.Write(packet, 0, packet.Length);
+                port.Write(packet, 0, packet.Length);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is IOException or TimeoutException or InvalidOperationException)
             {
-                _logger.LogWarning("Binary write failed: {Message}", ex.Message);
+                _logger.LogWarning(ex, "Serial write failed for opcode 0x{Opcode:X4}.", opcode);
+                throw new IOException("The command could not be confirmed on the DPLL serial link.", ex);
             }
         }
+    }
+
+    internal T WithOpenConnection<T>(Func<T> action)
+    {
+        lock (_connectionLock)
+        {
+            RequireOpenPort();
+            return action();
+        }
+    }
+
+    private SerialPort RequireOpenPort()
+    {
+        ThrowIfDisposed();
+        return _port is { IsOpen: true } port
+            ? port
+            : throw new InvalidOperationException("DPLL serial connection is not open.");
     }
 
     /// <summary>
@@ -1148,96 +1134,101 @@ public sealed class SerialDeviceService : IDisposable
         await _configurationLock.WaitAsync().ConfigureAwait(false);
         try
         {
-            if (_port is not { IsOpen: true } || _config is not { ReadbackComplete: true })
+            if (_port is not { IsOpen: true } sessionPort || _config is not { ReadbackComplete: true } config)
                 throw new InvalidOperationException("Read a complete configuration before applying changes.");
-            ValidatePatch(patch, _config);
+            ValidatePatch(patch, config);
             bool hasGainEdits = patch.Kp.HasValue || patch.Ki.HasValue || patch.Kd.HasValue || patch.MaxSlew.HasValue;
-            int readSource = _config.GeneratorSource;
-            if (!await RequestGetAsync(Opcode.GET_GENERATOR_SOURCE).ConfigureAwait(false))
+            int readSource = config.GeneratorSource;
+            if (!await RequestGetAsync(Opcode.GET_GENERATOR_SOURCE, sessionPort: sessionPort).ConfigureAwait(false))
                 throw new InvalidOperationException("Cannot confirm the active generator source; no settings were written.");
-            if (_config is null || _config.GeneratorSource != readSource ||
-                (patch.ExpectedGeneratorSource.HasValue && patch.ExpectedGeneratorSource != _config.GeneratorSource))
+            if (!ReferenceEquals(sessionPort, _port) || config.GeneratorSource != readSource ||
+                (patch.ExpectedGeneratorSource.HasValue && patch.ExpectedGeneratorSource != config.GeneratorSource))
             {
-                await RefreshConfigurationCoreAsync().ConfigureAwait(false);
+                await RefreshConfigurationCoreAsync(sessionPort).ConfigureAwait(false);
                 throw new InvalidOperationException("Generator source changed. Read its settings and edit the active gain bank again.");
             }
-            if (hasGainEdits && patch.ExpectedGeneratorSource != _config.GeneratorSource)
+            if (hasGainEdits && patch.ExpectedGeneratorSource != config.GeneratorSource)
                 throw new InvalidOperationException("Gain edits must identify the generator source read before editing.");
-            bool sourceChanged = patch.GeneratorSource.HasValue && patch.GeneratorSource != _config.GeneratorSource;
+            bool sourceChanged = patch.GeneratorSource.HasValue && patch.GeneratorSource != config.GeneratorSource;
             if (sourceChanged && hasGainEdits)
                 throw new InvalidOperationException("Apply the source change alone, read its gains, then edit Kp/Ki/Kd/MaxSlew.");
 
-            _config.ReadbackComplete = false;
-            PublishConfiguration();
+            config.ReadbackComplete = false;
+            lock (_connectionLock)
+            {
+                if (!ReferenceEquals(sessionPort, _port))
+                    throw new InvalidOperationException("The DPLL serial connection changed.");
+                PublishConfiguration();
+            }
             // The source must change and be read back BEFORE any active-bank setters.
             if (sourceChanged)
-                await SetAndReadAsync(Opcode.SET_GENERATOR_SOURCE, [(byte)patch.GeneratorSource!.Value],
-                    Opcode.GET_GENERATOR_SOURCE, () => _config?.GeneratorSource == patch.GeneratorSource).ConfigureAwait(false);
+                await SetAndReadAsync(sessionPort, Opcode.SET_GENERATOR_SOURCE, [(byte)patch.GeneratorSource!.Value],
+                    Opcode.GET_GENERATOR_SOURCE, () => config.GeneratorSource == patch.GeneratorSource).ConfigureAwait(false);
 
-            await SetFloatIfChangedAsync(patch.Kp, () => _config!.Kp, Opcode.SET_KP, Opcode.GET_KP).ConfigureAwait(false);
-            await SetFloatIfChangedAsync(patch.Ki, () => _config!.Ki, Opcode.SET_KI, Opcode.GET_KI).ConfigureAwait(false);
-            await SetFloatIfChangedAsync(patch.Kd, () => _config!.Kd, Opcode.SET_KD, Opcode.GET_KD).ConfigureAwait(false);
-            await SetFloatIfChangedAsync(patch.CenterVoltage, () => _config!.CenterVoltage, Opcode.SET_CENTER_VOLTAGE, Opcode.GET_CENTER_VOLTAGE).ConfigureAwait(false);
-            await SetFloatIfChangedAsync(patch.TargetPhase, () => _config!.TargetPhase, Opcode.SET_TARGET_PHASE, Opcode.GET_TARGET_PHASE).ConfigureAwait(false);
-            await SetFloatIfChangedAsync(patch.MaxSlew, () => _config!.MaxSlew, Opcode.SET_MAX_SLEW, Opcode.GET_MAX_SLEW).ConfigureAwait(false);
-            await SetUIntIfChangedAsync(patch.LoopPeriodMs, () => _config!.LoopPeriodMs, Opcode.SET_LOOP_PERIOD, Opcode.GET_LOOP_PERIOD).ConfigureAwait(false);
-            await SetFloatIfChangedAsync(patch.LockThresholdNs, () => _config!.LockThresholdNs, Opcode.SET_LOCK_THRESHOLD, Opcode.GET_LOCK_THRESHOLD).ConfigureAwait(false);
-            await SetUIntIfChangedAsync(patch.LockHoldCycles, () => _config!.LockHoldCycles, Opcode.SET_LOCK_HOLD_CYCLES, Opcode.GET_LOCK_HOLD_CYCLES).ConfigureAwait(false);
-            await SetUIntIfChangedAsync(patch.LockMemoryTimeoutMs, () => _config!.LockMemoryTimeoutMs, Opcode.SET_LOCK_MEMORY_TIMEOUT, Opcode.GET_LOCK_MEMORY_TIMEOUT).ConfigureAwait(false);
-            await SetUIntIfChangedAsync(patch.StreamPeriodMs, () => _config!.StreamPeriodMs, Opcode.SET_STREAM_PERIOD, Opcode.GET_STREAM_PERIOD).ConfigureAwait(false);
-            if (patch.SignalLossBehavior.HasValue && patch.SignalLossBehavior != _config!.SignalLossBehavior)
-                await SetAndReadAsync(Opcode.SET_SIGNAL_LOSS_BEHAVIOR, [(byte)patch.SignalLossBehavior.Value], Opcode.GET_SIGNAL_LOSS_BEHAVIOR,
-                    () => _config?.SignalLossBehavior == patch.SignalLossBehavior).ConfigureAwait(false);
-            if (patch.ManualMode.HasValue && patch.ManualMode != _config!.ManualMode)
-                await SetAndReadAsync(Opcode.SET_MANUAL_MODE, [patch.ManualMode.Value ? (byte)1 : (byte)0], Opcode.GET_MANUAL_MODE,
-                    () => _config?.ManualMode == patch.ManualMode).ConfigureAwait(false);
+            await SetFloatIfChangedAsync(sessionPort, patch.Kp, () => config.Kp, Opcode.SET_KP, Opcode.GET_KP).ConfigureAwait(false);
+            await SetFloatIfChangedAsync(sessionPort, patch.Ki, () => config.Ki, Opcode.SET_KI, Opcode.GET_KI).ConfigureAwait(false);
+            await SetFloatIfChangedAsync(sessionPort, patch.Kd, () => config.Kd, Opcode.SET_KD, Opcode.GET_KD).ConfigureAwait(false);
+            await SetFloatIfChangedAsync(sessionPort, patch.CenterVoltage, () => config.CenterVoltage, Opcode.SET_CENTER_VOLTAGE, Opcode.GET_CENTER_VOLTAGE).ConfigureAwait(false);
+            await SetFloatIfChangedAsync(sessionPort, patch.TargetPhase, () => config.TargetPhase, Opcode.SET_TARGET_PHASE, Opcode.GET_TARGET_PHASE).ConfigureAwait(false);
+            await SetFloatIfChangedAsync(sessionPort, patch.MaxSlew, () => config.MaxSlew, Opcode.SET_MAX_SLEW, Opcode.GET_MAX_SLEW).ConfigureAwait(false);
+            await SetUIntIfChangedAsync(sessionPort, patch.LoopPeriodMs, () => config.LoopPeriodMs, Opcode.SET_LOOP_PERIOD, Opcode.GET_LOOP_PERIOD).ConfigureAwait(false);
+            await SetFloatIfChangedAsync(sessionPort, patch.LockThresholdNs, () => config.LockThresholdNs, Opcode.SET_LOCK_THRESHOLD, Opcode.GET_LOCK_THRESHOLD).ConfigureAwait(false);
+            await SetUIntIfChangedAsync(sessionPort, patch.LockHoldCycles, () => config.LockHoldCycles, Opcode.SET_LOCK_HOLD_CYCLES, Opcode.GET_LOCK_HOLD_CYCLES).ConfigureAwait(false);
+            await SetUIntIfChangedAsync(sessionPort, patch.LockMemoryTimeoutMs, () => config.LockMemoryTimeoutMs, Opcode.SET_LOCK_MEMORY_TIMEOUT, Opcode.GET_LOCK_MEMORY_TIMEOUT).ConfigureAwait(false);
+            await SetUIntIfChangedAsync(sessionPort, patch.StreamPeriodMs, () => config.StreamPeriodMs, Opcode.SET_STREAM_PERIOD, Opcode.GET_STREAM_PERIOD).ConfigureAwait(false);
+            if (patch.SignalLossBehavior.HasValue && patch.SignalLossBehavior != config.SignalLossBehavior)
+                await SetAndReadAsync(sessionPort, Opcode.SET_SIGNAL_LOSS_BEHAVIOR, [(byte)patch.SignalLossBehavior.Value], Opcode.GET_SIGNAL_LOSS_BEHAVIOR,
+                    () => config.SignalLossBehavior == patch.SignalLossBehavior).ConfigureAwait(false);
+            if (patch.ManualMode.HasValue && patch.ManualMode != config.ManualMode)
+                await SetAndReadAsync(sessionPort, Opcode.SET_MANUAL_MODE, [patch.ManualMode.Value ? (byte)1 : (byte)0], Opcode.GET_MANUAL_MODE,
+                    () => config.ManualMode == patch.ManualMode).ConfigureAwait(false);
             // Bounds first: the firmware may clamp its center when new bounds are applied.
-            if ((patch.DdsMinFreq.HasValue && !SameFloat(patch.DdsMinFreq.Value, _config!.DdsMinFreq)) ||
-                (patch.DdsMaxFreq.HasValue && !SameFloat(patch.DdsMaxFreq.Value, _config!.DdsMaxFreq)))
+            if ((patch.DdsMinFreq.HasValue && !SameFloat(patch.DdsMinFreq.Value, config.DdsMinFreq)) ||
+                (patch.DdsMaxFreq.HasValue && !SameFloat(patch.DdsMaxFreq.Value, config.DdsMaxFreq)))
             {
-                float minF = (float)(patch.DdsMinFreq ?? _config!.DdsMinFreq);
-                float maxF = (float)(patch.DdsMaxFreq ?? _config!.DdsMaxFreq);
+                float minF = (float)(patch.DdsMinFreq ?? config.DdsMinFreq);
+                float maxF = (float)(patch.DdsMaxFreq ?? config.DdsMaxFreq);
                 byte[] bounds = new byte[8];
                 BinaryPrimitives.WriteSingleLittleEndian(bounds.AsSpan(0, 4), minF);
                 BinaryPrimitives.WriteSingleLittleEndian(bounds.AsSpan(4, 4), maxF);
-                await SetAndReadAsync(Opcode.SET_DDS_FREQ_BOUNDS, bounds, Opcode.GET_DDS_FREQ_BOUNDS,
-                    () => _config is not null && SameFloat(_config.DdsMinFreq, minF) && SameFloat(_config.DdsMaxFreq, maxF)).ConfigureAwait(false);
+                await SetAndReadAsync(sessionPort, Opcode.SET_DDS_FREQ_BOUNDS, bounds, Opcode.GET_DDS_FREQ_BOUNDS,
+                    () =>  SameFloat(config.DdsMinFreq, minF) && SameFloat(config.DdsMaxFreq, maxF)).ConfigureAwait(false);
             }
-            await SetFloatIfChangedAsync(patch.DdsCenterFreq, () => _config!.DdsCenterFreq, Opcode.SET_DDS_CENTER_FREQ, Opcode.GET_DDS_CENTER_FREQ).ConfigureAwait(false);
-            if (patch.DdsMcoClock.HasValue && patch.DdsMcoClock != _config!.DdsMcoClock)
-                await SetAndReadAsync(Opcode.SET_DDS_MCO_CLOCK, [(byte)patch.DdsMcoClock.Value], Opcode.GET_DDS_MCO_CLOCK,
-                    () => _config?.DdsMcoClock == patch.DdsMcoClock).ConfigureAwait(false);
+            await SetFloatIfChangedAsync(sessionPort, patch.DdsCenterFreq, () => config.DdsCenterFreq, Opcode.SET_DDS_CENTER_FREQ, Opcode.GET_DDS_CENTER_FREQ).ConfigureAwait(false);
+            if (patch.DdsMcoClock.HasValue && patch.DdsMcoClock != config.DdsMcoClock)
+                await SetAndReadAsync(sessionPort, Opcode.SET_DDS_MCO_CLOCK, [(byte)patch.DdsMcoClock.Value], Opcode.GET_DDS_MCO_CLOCK,
+                    () => config.DdsMcoClock == patch.DdsMcoClock).ConfigureAwait(false);
             if (patch.ReferenceCaptureEdge.HasValue || patch.ZcdCaptureEdge.HasValue)
             {
-                int refEdge = patch.ReferenceCaptureEdge ?? _config!.ReferenceCaptureEdge!.Value;
-                int zcdEdge = patch.ZcdCaptureEdge ?? _config!.ZcdCaptureEdge!.Value;
-                if (refEdge != _config!.ReferenceCaptureEdge || zcdEdge != _config.ZcdCaptureEdge)
-                    await SetAndReadAsync(Opcode.SET_CAPTURE_EDGE, [(byte)refEdge, (byte)zcdEdge], Opcode.GET_CAPTURE_EDGE,
-                        () => _config?.ReferenceCaptureEdge == refEdge && _config?.ZcdCaptureEdge == zcdEdge).ConfigureAwait(false);
+                int refEdge = patch.ReferenceCaptureEdge ?? config.ReferenceCaptureEdge!.Value;
+                int zcdEdge = patch.ZcdCaptureEdge ?? config.ZcdCaptureEdge!.Value;
+                if (refEdge != config.ReferenceCaptureEdge || zcdEdge != config.ZcdCaptureEdge)
+                    await SetAndReadAsync(sessionPort, Opcode.SET_CAPTURE_EDGE, [(byte)refEdge, (byte)zcdEdge], Opcode.GET_CAPTURE_EDGE,
+                        () => config.ReferenceCaptureEdge == refEdge && config.ZcdCaptureEdge == zcdEdge).ConfigureAwait(false);
             }
-            if (patch.PhaseSource.HasValue && patch.PhaseSource != _config!.PhaseSource)
-                await SetAndReadAsync(Opcode.SET_PHASE_SOURCE, [(byte)patch.PhaseSource.Value], Opcode.GET_PHASE_SOURCE,
-                    () => _config?.PhaseSource == patch.PhaseSource).ConfigureAwait(false);
-            if (patch.TrackingDirection.HasValue && patch.TrackingDirection != _config!.TrackingDirection)
-                await SetAndReadAsync(Opcode.SET_TRACKING_DIR, [(byte)patch.TrackingDirection.Value], Opcode.GET_TRACKING_DIR,
-                    () => _config?.TrackingDirection == patch.TrackingDirection).ConfigureAwait(false);
+            if (patch.PhaseSource.HasValue && patch.PhaseSource != config.PhaseSource)
+                await SetAndReadAsync(sessionPort, Opcode.SET_PHASE_SOURCE, [(byte)patch.PhaseSource.Value], Opcode.GET_PHASE_SOURCE,
+                    () => config.PhaseSource == patch.PhaseSource).ConfigureAwait(false);
+            if (patch.TrackingDirection.HasValue && patch.TrackingDirection != config.TrackingDirection)
+                await SetAndReadAsync(sessionPort, Opcode.SET_TRACKING_DIR, [(byte)patch.TrackingDirection.Value], Opcode.GET_TRACKING_DIR,
+                    () => config.TrackingDirection == patch.TrackingDirection).ConfigureAwait(false);
             if (patch.BurdenResistanceOhms.HasValue || patch.BurdenCapacitanceNf.HasValue ||
                 patch.CtSecondaryInductanceMh.HasValue || patch.CtTurnsRatio.HasValue ||
                 patch.FrontEndAttenuation.HasValue || patch.GoertzelPhaseOffsetDeg.HasValue ||
                 patch.BurdenCompEnabled.HasValue || patch.RefResistanceOhms.HasValue ||
                 patch.RefCapacitanceNf.HasValue || patch.RefCompEnabled.HasValue)
             {
-                float rB    = (float)(patch.BurdenResistanceOhms    ?? _config!.BurdenResistanceOhms!.Value);
-                float cB    = (float)((patch.BurdenCapacitanceNf    ?? _config!.BurdenCapacitanceNf!.Value) * 1e-9);
-                float lS    = (float)((patch.CtSecondaryInductanceMh ?? _config!.CtSecondaryInductanceMh!.Value) * 1e-3);
-                float ctN   = (float)(patch.CtTurnsRatio            ?? _config!.CtTurnsRatio!.Value);
-                float atten = (float)(patch.FrontEndAttenuation     ?? _config!.FrontEndAttenuation!.Value);
-                float pOff  = (float)(patch.GoertzelPhaseOffsetDeg  ?? _config!.GoertzelPhaseOffsetDeg ?? 180.0);
-                int   compEn = patch.BurdenCompEnabled              ?? _config!.BurdenCompEnabled ?? 0;
-                bool refSupported = _config.RefCompEnabled.HasValue;
-                float refR = (float)(patch.RefResistanceOhms ?? _config.RefResistanceOhms ?? 1000);
-                float refC = (float)((patch.RefCapacitanceNf ?? _config.RefCapacitanceNf ?? 1) * 1e-9);
-                int refEnabled = patch.RefCompEnabled ?? _config.RefCompEnabled ?? 0;
+                float rB    = (float)(patch.BurdenResistanceOhms    ?? config.BurdenResistanceOhms!.Value);
+                float cB    = (float)((patch.BurdenCapacitanceNf    ?? config.BurdenCapacitanceNf!.Value) * 1e-9);
+                float lS    = (float)((patch.CtSecondaryInductanceMh ?? config.CtSecondaryInductanceMh!.Value) * 1e-3);
+                float ctN   = (float)(patch.CtTurnsRatio            ?? config.CtTurnsRatio!.Value);
+                float atten = (float)(patch.FrontEndAttenuation     ?? config.FrontEndAttenuation!.Value);
+                float pOff  = (float)(patch.GoertzelPhaseOffsetDeg  ?? config.GoertzelPhaseOffsetDeg ?? 180.0);
+                int   compEn = patch.BurdenCompEnabled              ?? config.BurdenCompEnabled ?? 0;
+                bool refSupported = config.RefCompEnabled.HasValue;
+                float refR = (float)(patch.RefResistanceOhms ?? config.RefResistanceOhms ?? 1000);
+                float refC = (float)((patch.RefCapacitanceNf ?? config.RefCapacitanceNf ?? 1) * 1e-9);
+                int refEnabled = patch.RefCompEnabled ?? config.RefCompEnabled ?? 0;
                 byte[] buf = new byte[refSupported ? 34 : 25];
                 BinaryPrimitives.WriteSingleLittleEndian(buf.AsSpan(0, 4), rB);
                 BinaryPrimitives.WriteSingleLittleEndian(buf.AsSpan(4, 4), cB);
@@ -1251,19 +1242,18 @@ public sealed class SerialDeviceService : IDisposable
                     BinaryPrimitives.WriteSingleLittleEndian(buf.AsSpan(29, 4), refC);
                     buf[33] = (byte)refEnabled;
                 }
-                await SetAndReadAsync(Opcode.SET_GOERTZEL_BURDEN, buf, Opcode.GET_GOERTZEL_BURDEN,
-                    () => _config is not null &&
-                          _config.BurdenResistanceOhms.HasValue && SameFloat(_config.BurdenResistanceOhms.Value, rB) &&
-                          _config.CtTurnsRatio.HasValue && SameFloat(_config.CtTurnsRatio.Value, ctN) &&
-                          _config.FrontEndAttenuation.HasValue && SameFloat(_config.FrontEndAttenuation.Value, atten) &&
-                          (!_config.GoertzelPhaseOffsetDeg.HasValue || SameFloat(_config.GoertzelPhaseOffsetDeg.Value, pOff)) &&
-                          (!_config.BurdenCompEnabled.HasValue || _config.BurdenCompEnabled.Value == compEn) &&
-                          (!refSupported || (_config.RefCompEnabled == refEnabled &&
-                            _config.RefResistanceOhms.HasValue && SameFloat(_config.RefResistanceOhms.Value, refR) &&
-                            _config.RefCapacitanceNf.HasValue && SameFloat(_config.RefCapacitanceNf.Value * 1e-9, refC)))).ConfigureAwait(false);
+                await SetAndReadAsync(sessionPort, Opcode.SET_GOERTZEL_BURDEN, buf, Opcode.GET_GOERTZEL_BURDEN,
+                    () => config.BurdenResistanceOhms.HasValue && SameFloat(config.BurdenResistanceOhms.Value, rB) &&
+                          config.CtTurnsRatio.HasValue && SameFloat(config.CtTurnsRatio.Value, ctN) &&
+                          config.FrontEndAttenuation.HasValue && SameFloat(config.FrontEndAttenuation.Value, atten) &&
+                          (!config.GoertzelPhaseOffsetDeg.HasValue || SameFloat(config.GoertzelPhaseOffsetDeg.Value, pOff)) &&
+                          (!config.BurdenCompEnabled.HasValue || config.BurdenCompEnabled.Value == compEn) &&
+                          (!refSupported || (config.RefCompEnabled == refEnabled &&
+                            config.RefResistanceOhms.HasValue && SameFloat(config.RefResistanceOhms.Value, refR) &&
+                            config.RefCapacitanceNf.HasValue && SameFloat(config.RefCapacitanceNf.Value * 1e-9, refC)))).ConfigureAwait(false);
             }
 
-            if (!await RefreshConfigurationCoreAsync().ConfigureAwait(false))
+            if (!await RefreshConfigurationCoreAsync(sessionPort).ConfigureAwait(false))
                 throw new InvalidOperationException("Settings were sent, but readback is incomplete. Read configuration before continuing.");
             return true;
         }
@@ -1277,25 +1267,25 @@ public sealed class SerialDeviceService : IDisposable
 
     private static bool SameFloat(double a, double b) => (float)a == (float)b;
 
-    private async Task SetAndReadAsync(ushort setter, byte[] payload, ushort getter, Func<bool> matches)
+    private async Task SetAndReadAsync(SerialPort sessionPort, ushort setter, byte[] payload, ushort getter, Func<bool> matches)
     {
-        SendBinary(setter, payload);
-        if (!await RequestGetAsync(getter).ConfigureAwait(false) || !matches())
+        SendBinary(setter, payload, sessionPort);
+        if (!await RequestGetAsync(getter, sessionPort: sessionPort).ConfigureAwait(false) || !matches())
             throw new InvalidOperationException($"Setting 0x{setter:X4} was not confirmed. Read configuration before retrying.");
     }
 
-    private async Task SetFloatIfChangedAsync(double? value, Func<double> current, ushort setter, ushort getter)
+    private async Task SetFloatIfChangedAsync(SerialPort sessionPort, double? value, Func<double> current, ushort setter, ushort getter)
     {
         if (value.HasValue && !SameFloat(value.Value, current()))
-            await SetAndReadAsync(setter, DpllProtocol.EncodeFloat((float)value.Value), getter,
-                () => _config is not null && SameFloat(value.Value, current())).ConfigureAwait(false);
+            await SetAndReadAsync(sessionPort, setter, DpllProtocol.EncodeFloat((float)value.Value), getter,
+                () => SameFloat(value.Value, current())).ConfigureAwait(false);
     }
 
-    private async Task SetUIntIfChangedAsync(uint? value, Func<uint> current, ushort setter, ushort getter)
+    private async Task SetUIntIfChangedAsync(SerialPort sessionPort, uint? value, Func<uint> current, ushort setter, ushort getter)
     {
         if (value.HasValue && value.Value != current())
-            await SetAndReadAsync(setter, DpllProtocol.EncodeUInt32(value.Value), getter,
-                () => _config is not null && value.Value == current()).ConfigureAwait(false);
+            await SetAndReadAsync(sessionPort, setter, DpllProtocol.EncodeUInt32(value.Value), getter,
+                () => value.Value == current()).ConfigureAwait(false);
     }
 
     private static void ValidatePatch(DpllConfigurationPatch p, DpllConfiguration c)
@@ -1425,14 +1415,13 @@ public sealed class SerialDeviceService : IDisposable
 
     public void Dispose()
     {
-        if (_disposed)
+        lock (_connectionLock)
         {
-            return;
+            if (_disposed) return;
+            SetRequestedPort(null);
+            _disposed = true;
         }
-        _disposed = true;
         _changeSubscription?.Dispose();
-        _requestedPort = null;
-        ClosePort();
     }
 
     private void ThrowIfDisposed()

@@ -48,6 +48,12 @@ var sweepGuard = app.Services.GetRequiredService<SweepStartGuard>();
 
 app.Lifetime.ApplicationStarted.Register(() =>
 {
+    device.ConnectionChanged += (state, detail) =>
+    {
+        if (state != DeviceConnectionState.Connected) sweepGuard.ConnectionLost();
+        _ = hubContext.Clients.All.SendAsync("ConnectionState", (int)state, detail);
+    };
+
     // Broadcast every telemetry frame to all connected SignalR clients.
     device.TelemetryReceived += telemetry =>
     {
@@ -70,8 +76,8 @@ app.Lifetime.ApplicationStarted.Register(() =>
 
     // Broadcast Bode Phase Response sweep point frames.
     device.BodeSweepPointReceived += point => {
-        if (point.State is 0 or 2) sweepGuard.Complete();
-        hubContext.Clients.All.SendAsync("BodeSweepPoint", point);
+        if (sweepGuard.ShouldBroadcastPoint(point.State is 0 or 2))
+            _ = hubContext.Clients.All.SendAsync("BodeSweepPoint", point);
     };
 
     // Broadcast ADC waveform snapshot frames.

@@ -50,12 +50,34 @@ public sealed class CsvLoggerService : IDisposable
             Directory.CreateDirectory(_dataDir);
             var stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture);
             var path = Path.Combine(_dataDir, $"{stamp}.csv");
+            FileStream stream;
+            for (int suffix = 1; ; suffix++)
+            {
+                try
+                {
+                    stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
+                    break;
+                }
+                catch (IOException) when (File.Exists(path))
+                {
+                    path = Path.Combine(_dataDir, $"{stamp}_{suffix}.csv");
+                }
+            }
 
-            _writer = new StreamWriter(path, append: false, Encoding.UTF8) { AutoFlush = true };
-            _writer.WriteLine(
-                "Timestamp_ms,ReferenceFrequencyHz,PhaseErrorNs,DACVoltage_V," +
-                "LockStatus,LockState,PhaseStale,IsLocked,EepromStatus,DdsStatus");
-            _writer.Flush();
+            var writer = new StreamWriter(stream, Encoding.UTF8);
+            try
+            {
+                writer.AutoFlush = true;
+                writer.WriteLine(
+                    "Timestamp_ms,ReferenceFrequencyHz,PhaseErrorNs,DACVoltage_V," +
+                    "LockStatus,LockState,PhaseStale,IsLocked,EepromStatus,DdsStatus");
+            }
+            catch
+            {
+                writer.Dispose();
+                throw;
+            }
+            _writer = writer;
 
             _fileName = path;
             _startedAt = DateTimeOffset.UtcNow;

@@ -306,10 +306,12 @@ public static class DpllProtocol
         return bytes;
     }
 
-    /// <summary>Decode the 24 or 28-byte BodeSweepPointPacket from firmware.</summary>
+    internal const int MinBodeSweepPointPayloadSize = 24;
+
+    /// <summary>Decode a legacy or extended BodeSweepPointPacket from firmware.</summary>
     public static BodeSweepPoint DecodeBodeSweepPoint(ReadOnlySpan<byte> payload)
     {
-        if (payload.Length < 24)
+        if (payload.Length < MinBodeSweepPointPayloadSize)
         {
             return new BodeSweepPoint { State = 0 };
         }
